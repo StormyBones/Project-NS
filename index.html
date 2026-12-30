@@ -86,6 +86,26 @@
     </footer>
   </div>
 
-  <script type="module" src="./main.js?v=1.1a"></script>
+    <script type="importmap">
+  {
+    "imports": {
+      "./state.js": "./state.js?v=1.1a",
+      "./geometry.js": "./geometry.js?v=1.1a",
+      "./tools.js": "./tools.js?v=1.1a",
+      "./ui.js": "./ui.js?v=1.1a",
+      "./render.js": "./render.js?v=1.1a"
+    }
+  }
+  </script>
+  <script type="module">
+    import("./main.js?v=1.1a").catch((err) => {
+      const t = document.getElementById("stageToast");
+      if (t) {
+        t.textContent = "Load error: " + (err && err.message ? err.message : err);
+        t.classList.add("visible");
+      }
+    });
+  </script>
+
 </body>
 </html>
