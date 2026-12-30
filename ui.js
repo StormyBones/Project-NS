@@ -177,15 +177,27 @@ function svgOilMassage() {
 
 export function syncModeUI() {
   const isAcrylic = app.nailData.mode === "acrylic";
-  if (dom.modeNaturalBtn) dom.modeNaturalBtn.classList.toggle("active", !isAcrylic);
-  if (dom.modeAcrylicBtn) dom.modeAcrylicBtn.classList.toggle("active", isAcrylic);
+  const locked = app.nailData.stepIndex > 0 || isBusy();
+
+  if (dom.modeNaturalBtn) {
+    dom.modeNaturalBtn.classList.toggle("active", !isAcrylic);
+    dom.modeNaturalBtn.disabled = locked;
+  }
+  if (dom.modeAcrylicBtn) {
+    dom.modeAcrylicBtn.classList.toggle("active", isAcrylic);
+    dom.modeAcrylicBtn.disabled = locked;
+  }
   if (dom.lengthGroup) dom.lengthGroup.classList.toggle("hidden", !isAcrylic);
 
   for (const key of Object.keys(LENGTHS)) {
     const btn = dom.lengthBtns[key];
-    if (btn) btn.classList.toggle("active", app.nailData.length === key);
+    if (btn) {
+      btn.classList.toggle("active", app.nailData.length === key);
+      btn.disabled = locked;
+    }
   }
 }
+
 
 /* =========================================================================
    DOCK & HEADER UI UPDATES
@@ -435,6 +447,7 @@ export function countUnmeltedBeads() {
 }
 
 export function updateUI() {
+  syncModeUI();
   const nailData = app.nailData;
   const idx = nailData.stepIndex;
   const step = getStep();
