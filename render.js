@@ -26,13 +26,11 @@ import {
 } from "./state.js";
 
 import {
-  getTipHalfWidth,
-  getTargetTipY,
-  getLiveTipY,
+  getTargetTipPoint,
+  getLiveTipPoint,
   traceFingerPath,
   traceNailPath
 } from "./geometry.js";
-
 
 import {
   spawnDust,
@@ -264,9 +262,9 @@ function drawNaturalNail() {
     ctx.fillRect(cx - hw - 4, topY - 4, geom.nailW + 8, geom.nailLen + geom.nailW * 0.6);
   }
 
-  // 2-Zone Acrylic Extension overlay + subtle seam line
+   // 2-Zone Acrylic Extension overlay + subtle seam line
   if (nailData.mode === "acrylic" && geom.extLen > 2) {
-    const seamY = geom.taperStartY;
+    const seamY = geom.seamY || geom.taperStartY;
     const extGrad = ctx.createLinearGradient(0, seamY, 0, topY + geom.nailLen);
     extGrad.addColorStop(0.0, "rgba(255, 250, 246, 0.44)");
     extGrad.addColorStop(1.0, "rgba(246, 239, 233, 0.68)");
@@ -339,19 +337,15 @@ function drawOvergrownCuticle(now) {
 function drawFilingGuide(now) {
   if (getStep() !== "file") return;
   const ctx = dom.ctx;
-  const geom = app.geom;
   const nailData = app.nailData;
-  const cx = geom.nailCX;
-  const tipHW = getTipHalfWidth(nailData.shape);
 
   ctx.save();
   ctx.beginPath();
   for (let i = 0; i < EDGE_POINTS; i++) {
     const t = i / (EDGE_POINTS - 1);
-    const x = cx - tipHW + t * (tipHW * 2);
-    const y = getTargetTipY(t, nailData.shape);
-    if (i === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
+    const pt = getTargetTipPoint(t, nailData.shape);
+    if (i === 0) ctx.moveTo(pt.x, pt.y);
+    else ctx.lineTo(pt.x, pt.y);
   }
   ctx.setLineDash([5, 4]);
   ctx.strokeStyle = nailData.metrics.file >= 0.93 ? "rgba(62, 148, 80, 0.88)" : "rgba(176, 68, 86, 0.80)";
@@ -368,7 +362,6 @@ function drawFilingGuide(now) {
   }
   ctx.restore();
 }
-
 
 function drawBuffDustBreeze(now) {
   if (!app.buffAnim.active) return;
@@ -1595,9 +1588,9 @@ function drawAutoIdleGuidance(now) {
       if (nailData.edgeY[j] > fMax) { fMax = nailData.edgeY[j]; fIdx = j; }
     }
     const ft = fIdx / (EDGE_POINTS - 1);
-    const tipHW = getTipHalfWidth(nailData.shape);
-    const fx = (geom.nailCX - tipHW) + ft * (tipHW * 2);
-    const fy = getLiveTipY(ft);
+    const fPt = getLiveTipPoint(ft);
+    const fx = fPt.x;
+    const fy = fPt.y;
     const sweepX = fx + Math.sin(now * 0.006) * 20;
     const fOff = getToolOffset();
 
