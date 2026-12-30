@@ -21,6 +21,7 @@ import {
 } from "./state.js";
 
 import {
+  getTipHalfWidth,
   getLiveTipY,
   traceNailPath,
   tracePaintableRegion,
@@ -104,14 +105,13 @@ function applyFiling(x, y, dx, dy) {
   if (speed < 0.6) return;
   const geom = app.geom;
   const nailData = app.nailData;
-  const hw = geom.nailW * 0.5;
-  const leftX = geom.nailCX - hw;
+  const tipHW = getTipHalfWidth(nailData.shape);
   let changed = false;
 
   for (let i = 0; i < EDGE_POINTS; i++) {
     if (nailData.edgeY[i] <= 0.001) continue;
     const t = i / (EDGE_POINTS - 1);
-    const px = leftX + t * geom.nailW;
+    const px = geom.nailCX - tipHW + t * (tipHW * 2);
     const py = getLiveTipY(t);
     const dist = Math.hypot(x - px, y - py);
     if (dist < geom.nailW * 0.24) {
