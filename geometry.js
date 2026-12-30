@@ -1,5 +1,5 @@
 /* =========================================================================
-   2-ZONE TAPERED NAIL GEOMETRY, ADAPTIVE CAMERA & 128x168 PIXEL ANALYZERS (v1.0)
+   2-ZONE TAPERED NAIL GEOMETRY, ADAPTIVE CAMERA & 128x168 PIXEL ANALYZERS (v1.0.1)
    ========================================================================= */
 
 import {
@@ -26,12 +26,10 @@ export function computeGeometry() {
   const lenCfg = LENGTHS[nailData.length] || LENGTHS.medium;
   const lenMult = isAcrylic ? lenCfg.mult : 1.0;
 
-  // Base nail width before adaptive camera scaling
   const baseNailW = Math.max(96, Math.min(152, minDim * 0.35));
   const baseBedLen = baseNailW * 1.24;
   const desiredNailLen = baseBedLen * lenMult;
 
-  // Adaptive mobile camera: ensure room at top for cuticle + bottom for "hold cap" thumb offset
   const topMargin = isAcrylic ? Math.max(36, app.viewH * 0.10) : Math.max(54, app.viewH * 0.24);
   const bottomReserve = Math.max(78, app.viewH * 0.20);
   const maxAllowedLen = Math.max(120, app.viewH - topMargin - bottomReserve);
@@ -49,23 +47,19 @@ export function computeGeometry() {
   geom.fingerW = geom.nailW * 1.50;
   geom.nailCX = geom.cx;
 
-  // Shift nail slightly upward for longer acrylics so the whole silhouette stays centered
   const idealTop = (app.viewH - geom.nailLen - bottomReserve * 0.45) * 0.46;
   geom.nailTopY = isAcrylic
     ? Math.max(34, Math.min(topMargin + 22, idealTop))
     : Math.max(54, app.viewH * 0.24);
 
-  // Zone 1 -> Zone 2 transition (where sidewalls begin tapering into the extension)
   geom.taperStartY = geom.nailTopY + geom.bedLen * 0.78;
 
-  // Bounding box encloses cuticle skin, sidewalls, and full overgrown extension tip
   const extraFilingRoom = geom.nailW * 0.42;
   geom.boxW = geom.nailW * 1.66;
   geom.boxH = geom.nailLen + geom.nailW * 0.36 + extraFilingRoom;
   geom.boxX = Math.max(0, geom.nailCX - geom.boxW * 0.5);
   geom.boxY = Math.max(0, geom.nailTopY - geom.nailW * 0.36);
 
-  // Padded bounding box (+10px margin, clamped to viewport)
   const pad = 10;
   const px0 = Math.max(0, Math.floor(geom.boxX - pad));
   const py0 = Math.max(0, Math.floor(geom.boxY - pad));
@@ -77,7 +71,27 @@ export function computeGeometry() {
   geom.padH = Math.max(1, py1 - py0);
 }
 
-/* Half-width of the free-edge tip based on shape */
+/* Shared natural-sized finger silhouette anchored to bedLen (never stretches with acrylics) */
+export function traceFingerPath(c) {
+  const geom = app.geom;
+  const cx = geom.cx;
+  const hw = geom.fingerW * 0.5;
+  const curveStartY = geom.nailTopY + geom.bedLen * 0.54;
+  const fingerTipY = geom.nailTopY + geom.bedLen + geom.nailW * 0.24;
+  const ctrlDrop = geom.nailW * 0.11;
+
+  c.beginPath();
+  c.moveTo(cx - hw * 1.06, -12);
+  c.lineTo(cx - hw, curveStartY);
+  c.bezierCurveTo(
+    cx - hw, fingerTipY + ctrlDrop,
+    cx + hw, fingerTipY + ctrlDrop,
+    cx + hw, curveStartY
+  );
+  c.lineTo(cx + hw * 1.06, -12);
+  c.closePath();
+}
+
 export function getTipHalfWidth(shape) {
   const hw = app.geom.nailW * 0.5;
   if (shape === "coffin")   return hw * 0.62;
@@ -110,7 +124,6 @@ export function getTargetTipY(t, shape) {
   if (shape === "stiletto") {
     return bottom - Math.pow(absU, 1.15) * geom.nailW * 0.16;
   }
-  // squoval default
   const sqv = Math.pow(absU, 3.2) * geom.nailW * 0.16;
   return bottom - sqv;
 }
@@ -126,7 +139,6 @@ export function getLiveTipY(t) {
   return getTargetTipY(t, nailData.shape) + extra * geom.nailW * 0.85;
 }
 
-/* 2-Zone Tapered Nail Path: Zone 1 (parallel nail bed) + Zone 2 (tapered extension) */
 export function traceNailPath(c, mode) {
   const geom = app.geom;
   const nailData = app.nailData;
@@ -142,7 +154,6 @@ export function traceNailPath(c, mode) {
   const leftTipY  = (mode === "live") ? getLiveTipY(0) : getTargetTipY(0, shape);
 
   c.beginPath();
-  // Cuticle arch
   c.moveTo(cx - hw, topY + archH);
   c.bezierCurveTo(
     cx - hw, topY - archH * 0.18,
@@ -150,17 +161,14 @@ export function traceNailPath(c, mode) {
     cx + hw, topY + archH
   );
 
-  // Right Zone 1 (parallel natural sidewall)
   c.lineTo(cx + hw, Math.min(taperY, rightTipY));
 
-  // Right Zone 2 (tapered extension sidewall)
   if (shape === "almond") {
     c.quadraticCurveTo(cx + hw * 0.96, (taperY + rightTipY) * 0.55, cx + tipHW, rightTipY);
   } else {
     c.lineTo(cx + tipHW, rightTipY);
   }
 
-  // Free edge across tapered tip width
   for (let i = EDGE_POINTS - 2; i >= 0; i--) {
     const t = i / (EDGE_POINTS - 1);
     const x = cx - tipHW + t * (tipHW * 2);
@@ -168,7 +176,6 @@ export function traceNailPath(c, mode) {
     c.lineTo(x, y);
   }
 
-  // Left Zone 2 (tapered extension sidewall back up to Zone 1)
   if (shape === "almond") {
     c.quadraticCurveTo(cx - hw * 0.96, (taperY + leftTipY) * 0.55, cx - hw, Math.min(taperY, leftTipY));
   } else {
@@ -178,18 +185,17 @@ export function traceNailPath(c, mode) {
   c.closePath();
 }
 
-/* 2-Zone Paintable Region: allows skin flooding around cuticle/bed sidewalls,
-   clips cleanly to tapered free-hanging extension below the fingertip */
 export function tracePaintableRegion(c) {
   const geom = app.geom;
   const shape = app.nailData.shape;
   const cx = geom.nailCX;
   const hw = geom.nailW * 0.5;
+  const fingerHW = geom.fingerW * 0.5;
   const tipHW = getTipHalfWidth(shape);
   const leftEdgeX = cx - hw;
   const rightEdgeX = cx + hw;
-  const leftBoxX = geom.boxX;
-  const rightBoxX = geom.boxX + geom.boxW;
+  const leftSkinX = cx - fingerHW;
+  const rightSkinX = cx + fingerHW;
   const topBoxY = geom.boxY;
 
   const leftCornerY = getTargetTipY(0, shape);
@@ -200,19 +206,17 @@ export function tracePaintableRegion(c) {
   const taperY = geom.taperStartY;
 
   c.beginPath();
-  c.moveTo(leftBoxX, topBoxY);
-  c.lineTo(rightBoxX, topBoxY);
-  c.lineTo(rightBoxX, rightSidewallBottomY);
+  c.moveTo(leftSkinX, topBoxY);
+  c.lineTo(rightSkinX, topBoxY);
+  c.lineTo(rightSkinX, rightSidewallBottomY);
   c.lineTo(rightEdgeX, rightSidewallBottomY);
 
-  // Follow right Zone 2 extension edge
   if (shape === "almond") {
     c.quadraticCurveTo(cx + hw * 0.96, (taperY + rightCornerY) * 0.55, cx + tipHW, rightCornerY);
   } else {
     c.lineTo(cx + tipHW, rightCornerY);
   }
 
-  // Follow free edge
   for (let i = EDGE_POINTS - 2; i >= 0; i--) {
     const t = i / (EDGE_POINTS - 1);
     const x = cx - tipHW + t * (tipHW * 2);
@@ -220,14 +224,13 @@ export function tracePaintableRegion(c) {
     c.lineTo(x, y);
   }
 
-  // Follow left Zone 2 extension edge back up
   if (shape === "almond") {
     c.quadraticCurveTo(cx - hw * 0.96, (taperY + leftCornerY) * 0.55, leftEdgeX, leftSidewallBottomY);
   } else {
     c.lineTo(leftEdgeX, leftSidewallBottomY);
   }
 
-  c.lineTo(leftBoxX, leftSidewallBottomY);
+  c.lineTo(leftSkinX, leftSidewallBottomY);
   c.closePath();
 }
 
@@ -266,22 +269,25 @@ export function buildMasks() {
     maskCtx.restore();
     const dilatedPx = maskCtx.getImageData(0, 0, ANALYZE_W, ANALYZE_H).data;
 
-    // 3. Paintable region (cuticle + sidewalls + nail; excludes outside free-hanging extension)
+    // 3. Actual finger skin silhouette (anchored to bedLen)
     maskCtx.clearRect(0, 0, ANALYZE_W, ANALYZE_H);
     maskCtx.save();
     maskCtx.scale(sx, sy);
     maskCtx.translate(-geom.boxX, -geom.boxY);
-    tracePaintableRegion(maskCtx);
+    traceFingerPath(maskCtx);
     maskCtx.fillStyle = "#ffffff";
     maskCtx.fill();
     maskCtx.restore();
-    const paintablePx = maskCtx.getImageData(0, 0, ANALYZE_W, ANALYZE_H).data;
+    const fingerPx = maskCtx.getImageData(0, 0, ANALYZE_W, ANALYZE_H).data;
 
-    // 4. Cuticle & sidewall oil border ring (~22px outside nail plate, above free-edge line)
+    // 4. Cuticle & bed-sidewall oil border ring (strictly above natural free-edge line)
     maskCtx.clearRect(0, 0, ANALYZE_W, ANALYZE_H);
     maskCtx.save();
     maskCtx.scale(sx, sy);
     maskCtx.translate(-geom.boxX, -geom.boxY);
+    maskCtx.beginPath();
+    maskCtx.rect(geom.boxX, geom.boxY, geom.boxW, (geom.nailTopY + geom.bedLen * 0.86) - geom.boxY);
+    maskCtx.clip();
     traceNailPath(maskCtx, "target");
     maskCtx.lineWidth = Math.max(22, geom.nailW * 0.22);
     maskCtx.strokeStyle = "#ffffff";
@@ -296,7 +302,7 @@ export function buildMasks() {
       const aIdx = p * 4 + 3;
       if (innerPx[aIdx] > 128) {
         app.nailMaskIndices.push(aIdx);
-      } else if (paintablePx[aIdx] > 128) {
+      } else if (fingerPx[aIdx] > 128) {
         if (dilatedPx[aIdx] < 64) app.skinMaskIndices.push(aIdx);
         if (oilRingPx[aIdx] > 128) app.cuticleBorderMaskIndices.push(aIdx);
       }
@@ -304,9 +310,6 @@ export function buildMasks() {
   } catch (err) {}
 }
 
-/* =========================================================================
-   PROGRESS METRICS & 128x168 PIXEL ANALYZERS
-   ========================================================================= */
 export function recalcCuticles() {
   const base = createCuticleBaseline();
   let sumBase = 0;
