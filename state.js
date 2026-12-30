@@ -1,5 +1,5 @@
 /* =========================================================================
-   STATE, CONSTANTS, OFFSCREEN BUFFERS & SHARED HELPERS (v1.0)
+   STATE, CONSTANTS, OFFSCREEN BUFFERS & SHARED HELPERS (v1.1a)
    ========================================================================= */
 
 export const POLISHES = [
@@ -34,11 +34,22 @@ export const LENGTH_ORDER = ["short", "medium", "long", "xl"];
 
 export const SHAPES_BY_MODE = {
   natural: ["round", "squoval", "square"],
-  acrylic: ["square", "coffin", "almond", "stiletto"]
+  acrylic: ["square", "squoval", "coffin", "almond", "stiletto"]
 };
 
-export const STEPS       = ["cuticles", "file", "buff", "base", "coat1", "coat2", "top", "oil", "complete"];
-export const STEP_LABELS = ["Cuticles", "File", "Buff", "Base", "Coat 1", "Coat 2", "Top", "Oil"];
+export const STEPS_BY_MODE = {
+  natural: ["cuticles", "file", "buff", "base", "coat1", "coat2", "top", "oil", "complete"],
+  acrylic: ["cuticles", "tip", "primer", "file", "buff", "coat1", "coat2", "top", "oil", "complete"]
+};
+
+export const STEP_LABELS_BY_MODE = {
+  natural: ["Cuticles", "File", "Buff", "Base", "Coat 1", "Coat 2", "Top", "Oil"],
+  acrylic: ["Cuticles", "Tip & Glue", "Primer", "File", "Buff", "Coat 1", "Coat 2", "Top", "Oil"]
+};
+
+/* Kept for compatibility with any module referencing default natural arrays */
+export const STEPS       = STEPS_BY_MODE.natural;
+export const STEP_LABELS = STEP_LABELS_BY_MODE.natural;
 
 export const CUTICLE_SEGS = 32;
 export const EDGE_POINTS  = 29;
@@ -47,6 +58,7 @@ export const ANALYZE_H    = 168;
 export const MAX_UNDO     = 15;
 
 export const CUTICLE_ANIM_MS = 520;
+export const FLASH_CURE_MS   = 520;
 export const BUFF_ANIM_MS    = 650;
 export const UV_CURE_MS      = 750;
 export const GLINT_MS        = 780;
@@ -90,9 +102,16 @@ export function createFreshNailData(mode = "natural", length = "medium") {
     cuticleSegs: createCuticleBaseline(),
     rawEdgeY: rawEdge.slice(),
     edgeY: rawEdge.slice(),
+    tip: {
+      offsetX: 0,
+      offsetY: 110,
+      snapped: false
+    },
     oilBeads: [],
     phases: {
       prep: { cuticlesDone: false, fileDone: false, buffDone: false },
+      tip: { glueDone: false, placed: false, cured: false, done: false },
+      primer: { done: false },
       base: { done: false },
       coat1: { done: false },
       coat2: { done: false },
@@ -101,6 +120,8 @@ export function createFreshNailData(mode = "natural", length = "medium") {
     },
     metrics: {
       cuticles: 0,
+      glue: 0,
+      primer: 0,
       file: 0,
       buff: 0,
       coverage: 0,
@@ -143,6 +164,8 @@ export const layers = {
   matteCanvas: null,      matteCtx: null,
   curedShinyCanvas: null, curedShinyCtx: null,
   curedMatteCanvas: null, curedMatteCtx: null,
+  glueCanvas: null,       glueCtx: null,
+  primerCanvas: null,     primerCtx: null,
   buffCanvas: null,       buffCtx: null,
   oilCanvas: null,        oilCtx: null,
   tempCanvas: null,       tempCtx: null,
@@ -166,8 +189,12 @@ export const app = {
   nailMaskIndices: [],
   skinMaskIndices: [],
   cuticleBorderMaskIndices: [],
+  glueZoneMaskIndices: [],
+  primerZoneMaskIndices: [],
 
   layerHas: {
+    glue: false,
+    primer: false,
     wet: false,
     shiny: false,
     matte: false,
@@ -185,6 +212,7 @@ export const app = {
     bedLen: 152,
     extLen: 0,
     nailLen: 152,
+    seamY: 224,
     taperStartY: 238,
     camScale: 1,
     boxX: 70,
@@ -214,7 +242,19 @@ export const app = {
     bend: 0
   },
 
+  tipDrag: {
+    active: false,
+    grabOffsetX: 0,
+    grabOffsetY: 0
+  },
+
   targets: {
+    glueX: 180,
+    glueY: 236,
+    hasGlue: false,
+    primerX: 180,
+    primerY: 180,
+    hasPrimer: false,
     buffX: 180,
     buffY: 190,
     hasBuff: false,
@@ -241,6 +281,7 @@ export const app = {
   oilSparkles: [],
 
   cuticleAnim: { active: false, start: 0, snap: null },
+  flashCure:   { active: false, start: 0 },
   fileGlint:   { active: false, start: 0, played: false },
   buffAnim:    { active: false, start: 0 },
   uvCure:      { active: false, start: 0, selfLevel: false, fill: null, alpha: 1, step: "", topMode: "shiny" },
@@ -255,6 +296,7 @@ export const hooks = {
   pushUndo: () => {},
   triggerReset: () => {},
   completeCuticles: () => {},
+  completeFlashCure: () => {},
   completeBuff: () => {},
   completeUVCure: () => {},
   clearAllForReset: () => {},
@@ -277,16 +319,9 @@ export function initStudioDOM() {
   dom.removerBtn   = document.getElementById("removerBtn");
   dom.dockRow      = document.getElementById("dockRow");
   dom.stepStrip    = document.getElementById("stepStrip");
-  dom.stepPills    = [
-    document.getElementById("step0"),
-    document.getElementById("step1"),
-    document.getElementById("step2"),
-    document.getElementById("step3"),
-    document.getElementById("step4"),
-    document.getElementById("step5"),
-    document.getElementById("step6"),
-    document.getElementById("step7")
-  ];
+  dom.stepPills    = dom.stepStrip
+    ? Array.from(dom.stepStrip.querySelectorAll(".step-pill"))
+    : [];
 
   dom.modeBar        = document.getElementById("modeBar");
   dom.modeNaturalBtn = document.getElementById("modeNaturalBtn");
@@ -299,7 +334,10 @@ export function initStudioDOM() {
     xl:     document.getElementById("lenXl")
   };
 
-  const names = ["cured", "wet", "shiny", "matte", "curedShiny", "curedMatte", "buff", "oil", "temp", "fx"];
+  const names = [
+    "cured", "wet", "shiny", "matte", "curedShiny", "curedMatte",
+    "glue", "primer", "buff", "oil", "temp", "fx"
+  ];
   for (let i = 0; i < names.length; i++) {
     const c = document.createElement("canvas");
     layers[names[i] + "Canvas"] = c;
@@ -350,8 +388,41 @@ export function blitPadBox(destCtx, srcCanvas, offsetX = 0, offsetY = 0) {
   destCtx.drawImage(srcCanvas, sx, sy, sw, sh, sx / dpr + offsetX, sy / dpr + offsetY, sw / dpr, sh / dpr);
 }
 
+export function isAcrylicMode() {
+  return app.nailData.mode === "acrylic";
+}
+
+export function getSteps() {
+  return isAcrylicMode() ? STEPS_BY_MODE.acrylic : STEPS_BY_MODE.natural;
+}
+
+export function getStepLabels() {
+  return isAcrylicMode() ? STEP_LABELS_BY_MODE.acrylic : STEP_LABELS_BY_MODE.natural;
+}
+
 export function getStep() {
-  return STEPS[app.nailData.stepIndex] || "complete";
+  const steps = getSteps();
+  return steps[app.nailData.stepIndex] || "complete";
+}
+
+export function isTipCommitted() {
+  return isAcrylicMode() && app.nailData.phases.tip.done;
+}
+
+export function isModeLocked() {
+  return app.nailData.stepIndex > 0;
+}
+
+export function isLengthLocked() {
+  if (!isAcrylicMode()) return true;
+  const step = getStep();
+  if (step === "cuticles") return false;
+  if (step === "tip") return app.nailData.phases.tip.cured || app.flashCure.active;
+  return true;
+}
+
+export function isShapeLocked() {
+  return getStep() !== "file" || app.nailData.metrics.file > 0.005;
 }
 
 export function isPolishStep(step) {
@@ -363,7 +434,11 @@ export function isBrushTool(tool) {
 }
 
 export function isBusy() {
-  return app.cuticleAnim.active || app.buffAnim.active || app.uvCure.active || app.resetAnim.active;
+  return app.cuticleAnim.active ||
+         app.flashCure.active ||
+         app.buffAnim.active ||
+         app.uvCure.active ||
+         app.resetAnim.active;
 }
 
 export function capFirst(s) {
@@ -414,6 +489,10 @@ export function restoreBox(targetCtx, snapBox) {
   targetCtx.clearRect(0, 0, targetCtx.canvas.width, targetCtx.canvas.height);
   targetCtx.drawImage(snapBox.canvas, 0, 0, snapBox.sw, snapBox.sh, snapBox.sx, snapBox.sy, snapBox.sw, snapBox.sh);
   targetCtx.setTransform(app.dpr, 0, 0, app.dpr, 0, 0);
+}
+
+export function cloneTipState(tip) {
+  return { offsetX: tip.offsetX, offsetY: tip.offsetY, snapped: tip.snapped };
 }
 
 export function cloneOilBeads(beads) {
