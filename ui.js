@@ -1,11 +1,13 @@
 /* =========================================================================
-   INLINE SVG DOCK ICONS, STEP STRIP, PROGRESS BAR & BOTTOM DOCK
+   INLINE SVG DOCK ICONS, MODE/LENGTH BAR, STEP STRIP & BOTTOM DOCK (v1.0)
    ========================================================================= */
 
 import {
   POLISHES,
   BASE_COAT,
   TOP_COATS,
+  LENGTHS,
+  SHAPES_BY_MODE,
   STEP_LABELS,
   dom,
   app,
@@ -89,6 +91,12 @@ function svgShapeTip(shape) {
     d = "M5 3 C5 1 17 1 17 3 L17 12 C17 18.6 5 18.6 5 12 Z";
   } else if (shape === "squoval") {
     d = "M5 3 C5 1 17 1 17 3 L17 14 C17 17.6 14.4 18.5 11 18.5 C7.6 18.5 5 17.6 5 14 Z";
+  } else if (shape === "coffin") {
+    d = "M5 3 C5 1 17 1 17 3 L14.8 18.2 L7.2 18.2 Z";
+  } else if (shape === "almond") {
+    d = "M5 3 C5 1 17 1 17 3 C17 11.5 13.8 18.6 11 18.6 C8.2 18.6 5 11.5 5 3 Z";
+  } else if (shape === "stiletto") {
+    d = "M5 3 C5 1 17 1 17 3 C16.2 10.5 13.2 15.8 11 19.2 C8.8 15.8 5.8 10.5 5 3 Z";
   } else {
     d = "M5 3 C5 1 17 1 17 3 L17 17.2 C17 18 16.4 18.5 15.5 18.5 L6.5 18.5 C5.6 18.5 5 18 5 17.2 Z";
   }
@@ -167,10 +175,23 @@ function svgOilMassage() {
   );
 }
 
+export function syncModeUI() {
+  const isAcrylic = app.nailData.mode === "acrylic";
+  if (dom.modeNaturalBtn) dom.modeNaturalBtn.classList.toggle("active", !isAcrylic);
+  if (dom.modeAcrylicBtn) dom.modeAcrylicBtn.classList.toggle("active", isAcrylic);
+  if (dom.lengthGroup) dom.lengthGroup.classList.toggle("hidden", !isAcrylic);
+
+  for (const key of Object.keys(LENGTHS)) {
+    const btn = dom.lengthBtns[key];
+    if (btn) btn.classList.toggle("active", app.nailData.length === key);
+  }
+}
+
 /* =========================================================================
    DOCK & HEADER UI UPDATES
    ========================================================================= */
 export function buildDock() {
+  syncModeUI();
   const dockRow = dom.dockRow;
   dockRow.innerHTML = "";
   const step = getStep();
@@ -192,22 +213,26 @@ export function buildDock() {
   }
 
   if (step === "file") {
-    dockRow.className = "dock-row";
-    const emery = document.createElement("div");
-    emery.className = "tool-card";
-    emery.style.padding = "5.5px 10px";
-    emery.style.cursor = "default";
-    emery.innerHTML =
-      svgEmery() +
-      '<span class="tool-card-text">' +
-        '<span class="tool-card-title">Emery Board</span>' +
-        '<span class="tool-card-sub">Stops at guide</span>' +
-      '</span>';
-    dockRow.appendChild(emery);
+    const isAcrylic = app.nailData.mode === "acrylic";
+    dockRow.className = isAcrylic ? "dock-row scrollable" : "dock-row";
+
+    if (!isAcrylic) {
+      const emery = document.createElement("div");
+      emery.className = "tool-card";
+      emery.style.padding = "5.5px 10px";
+      emery.style.cursor = "default";
+      emery.innerHTML =
+        svgEmery() +
+        '<span class="tool-card-text">' +
+          '<span class="tool-card-title">Emery Board</span>' +
+          '<span class="tool-card-sub">Stops at guide</span>' +
+        '</span>';
+      dockRow.appendChild(emery);
+    }
 
     const group = document.createElement("div");
     group.className = "shape-group";
-    const shapes = ["round", "squoval", "square"];
+    const shapes = SHAPES_BY_MODE[app.nailData.mode] || SHAPES_BY_MODE.natural;
     for (let i = 0; i < shapes.length; i++) {
       const sh = shapes[i];
       const btn = document.createElement("button");
@@ -433,6 +458,10 @@ export function updateUI() {
   dom.undoBtn.disabled = app.undoStack.length === 0 || busy || step === "complete";
   dom.removerBtn.disabled = busy;
 
+  const modePrefix = nailData.mode === "acrylic"
+    ? ((LENGTHS[nailData.length]?.label || "M") + " ")
+    : "";
+
   if (step === "cuticles") {
     const cp = recalcCuticles();
     const cReady = cp >= 0.92 && !busy;
@@ -453,7 +482,7 @@ export function updateUI() {
     const fp = recalcFile();
     const fReady = fp >= 0.93 && !busy;
     dom.pillDot.style.backgroundColor = "#8a6159";
-    dom.pillLabel.textContent = "File • " + capFirst(nailData.shape);
+    dom.pillLabel.textContent = "File • " + modePrefix + capFirst(nailData.shape);
     dom.progressText.textContent = Math.min(100, Math.round(fp * 100)) + "% shaped";
     dom.barFill.style.width = Math.min(100, (fp / 0.93) * 100) + "%";
     dom.barFill.className = "bar-fill" + (fReady ? " met" : "");
@@ -518,7 +547,7 @@ export function updateUI() {
   if (step === "complete") {
     const finLabel = nailData.phases.top.finish === "matte" ? "Matte" : (nailData.phases.top.finish === "mixed" ? "Custom" : "Gloss");
     dom.pillDot.style.backgroundColor = app.activePolish.hex;
-    dom.pillLabel.textContent = finLabel + " • " + capFirst(nailData.shape);
+    dom.pillLabel.textContent = finLabel + " • " + modePrefix + capFirst(nailData.shape);
     dom.progressText.textContent = "100% salon finish";
     dom.barFill.style.width = "100%";
     dom.barFill.className = "bar-fill met";
