@@ -235,6 +235,24 @@ function drawNaturalNail() {
     ctx.fillStyle = "rgba(250, 245, 241, 0.30)";
     ctx.fillRect(cx - hw - 4, topY - 4, geom.nailW + 8, geom.nailLen + geom.nailW * 0.6);
   }
+     // v1.0 2-Zone Acrylic Extension overlay + subtle seam line
+  if (nailData.mode === "acrylic" && geom.extLen > 2) {
+    const seamY = geom.taperStartY;
+    const extGrad = ctx.createLinearGradient(0, seamY, 0, topY + geom.nailLen);
+    extGrad.addColorStop(0.0, "rgba(255, 250, 246, 0.36)");
+    extGrad.addColorStop(1.0, "rgba(244, 237, 231, 0.56)");
+    ctx.fillStyle = extGrad;
+    ctx.fillRect(cx - hw - 12, seamY, geom.nailW + 24, geom.nailLen + geom.nailW * 0.6);
+
+    ctx.strokeStyle = "rgba(182, 134, 122, 0.36)";
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(cx - hw, seamY);
+    ctx.lineTo(cx + hw, seamY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
   ctx.restore();
 }
 
