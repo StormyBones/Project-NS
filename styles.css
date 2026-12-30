@@ -205,6 +205,12 @@ html, body {
   color: #9e2f43;
 }
 
+.mode-btn:disabled,
+.len-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 /* 8-Step Progress Strip */
 .step-strip {
   display: flex;
