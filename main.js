@@ -1,10 +1,11 @@
 /* =========================================================================
-   UNDO STACK, STEP PROGRESSION, UV CURE, RESIZE & STUDIO BOOTSTRAP
+   UNDO STACK, MODE/LENGTH SWITCHING, UV CURE, RESIZE & BOOTSTRAP (v1.0)
    ========================================================================= */
 
 import {
   POLISHES,
   BASE_COAT,
+  SHAPES_BY_MODE,
   CUTICLE_SEGS,
   EDGE_POINTS,
   MAX_UNDO,
@@ -156,7 +157,7 @@ function triggerReset() {
   updateUI();
 }
 
-function clearAllForReset() {
+function clearLayerBuffers() {
   const w = app.viewW;
   const h = app.viewH;
   layers.curedCtx.clearRect(0, 0, w, h);
@@ -184,11 +185,51 @@ function clearAllForReset() {
   app.outlineAlpha = 0;
   app.fileGlint.played = false;
   app.lastCenteredStep = -1;
+}
 
-  app.nailData = createFreshNailData();
+function clearAllForReset() {
+  clearLayerBuffers();
+  const prevMode = app.nailData.mode;
+  const prevLen = app.nailData.length;
+  app.nailData = createFreshNailData(prevMode, prevLen);
   app.activeTool = "pusher";
   app.activePolish = POLISHES[0];
 
+  computeGeometry();
+  buildMasks();
+  buildDock();
+}
+
+function setMode(nextMode) {
+  if (isBusy()) return;
+  if (nextMode !== "natural" && nextMode !== "acrylic") return;
+  if (app.nailData.mode === nextMode) return;
+
+  clearLayerBuffers();
+  app.nailData = createFreshNailData(nextMode, app.nailData.length);
+  app.activeTool = "pusher";
+  computeGeometry();
+  buildMasks();
+  buildDock();
+  showToast(nextMode === "acrylic" ? "Acrylic mode enabled" : "Natural nail mode");
+  setTimeout(hideToast, 1300);
+}
+
+function setLength(nextLength) {
+  if (isBusy()) return;
+  if (app.nailData.mode !== "acrylic" || app.nailData.length === nextLength) return;
+
+  app.nailData.length = nextLength;
+  const validShapes = SHAPES_BY_MODE.acrylic;
+  if (!validShapes.includes(app.nailData.shape)) {
+    app.nailData.shape = "coffin";
+  }
+
+  // Re-anchor layer buffers to new extension geometry
+  clearLayerBuffers();
+  app.nailData.edgeY = app.nailData.rawEdgeY.slice();
+  recalcFile();
+  computeGeometry();
   buildMasks();
   buildDock();
 }
@@ -260,7 +301,7 @@ function onNextClick() {
     }
     nailData.phases.oil.done = true;
     nailData.metrics.oil = 1;
-    nailData.stepIndex = 8; // complete
+    nailData.stepIndex = 8;
     app.undoStack = [];
     app.ptr.down = false;
     app.ptr.visible = false;
@@ -447,7 +488,6 @@ function completeUVCure() {
     app.layerHas.shiny = false;
     app.layerHas.matte = false;
   } else {
-    // Step 7 -> Step 8: Cuticle Oil
     nailData.stepIndex = 7;
     app.activeTool = "oil_dropper";
     layers.oilCtx.clearRect(0, 0, w, h);
@@ -562,10 +602,18 @@ function bootStudio() {
     hooks.completeBuff = completeBuff;
     hooks.completeUVCure = completeUVCure;
     hooks.clearAllForReset = clearAllForReset;
+    hooks.setMode = setMode;
+    hooks.setLength = setLength;
 
     buildMattePattern();
     buildDock();
     updateUI();
+
+    dom.modeNaturalBtn?.addEventListener("click", () => setMode("natural"));
+    dom.modeAcrylicBtn?.addEventListener("click", () => setMode("acrylic"));
+    for (const [lenKey, btn] of Object.entries(dom.lengthBtns)) {
+      btn?.addEventListener("click", () => setLength(lenKey));
+    }
 
     dom.undoBtn.addEventListener("click", performUndo);
     dom.removerBtn.addEventListener("click", triggerReset);
