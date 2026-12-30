@@ -1,5 +1,5 @@
 /* =========================================================================
-   STATE, CONSTANTS, OFFSCREEN BUFFERS & SHARED HELPERS
+   STATE, CONSTANTS, OFFSCREEN BUFFERS & SHARED HELPERS (v1.0)
    ========================================================================= */
 
 export const POLISHES = [
@@ -21,6 +21,20 @@ export const BASE_COAT = {
 export const TOP_COATS = {
   top_shiny: { id: "top_shiny", name: "Shiny Top", hex: "#dceefa" },
   top_matte: { id: "top_matte", name: "Matte Top", hex: "#d8cfc8" }
+};
+
+export const LENGTHS = {
+  short:  { id: "short",  label: "S",  name: "Short",  mult: 1.05 },
+  medium: { id: "medium", label: "M",  name: "Medium", mult: 1.38 },
+  long:   { id: "long",   label: "L",  name: "Long",   mult: 1.74 },
+  xl:     { id: "xl",     label: "XL", name: "XL",     mult: 2.12 }
+};
+
+export const LENGTH_ORDER = ["short", "medium", "long", "xl"];
+
+export const SHAPES_BY_MODE = {
+  natural: ["round", "squoval", "square"],
+  acrylic: ["square", "coffin", "almond", "stiletto"]
 };
 
 export const STEPS       = ["cuticles", "file", "buff", "base", "coat1", "coat2", "top", "oil", "complete"];
@@ -65,10 +79,13 @@ export function createOvergrownEdge() {
   return arr;
 }
 
-export function createFreshNailData() {
+export function createFreshNailData(mode = "natural", length = "medium") {
   const rawEdge = createOvergrownEdge();
+  const isAcrylic = mode === "acrylic";
   return {
-    shape: "squoval",
+    mode: isAcrylic ? "acrylic" : "natural",
+    length: LENGTHS[length] ? length : "medium",
+    shape: isAcrylic ? "coffin" : "squoval",
     stepIndex: 0,
     cuticleSegs: createCuticleBaseline(),
     rawEdgeY: rawEdge.slice(),
@@ -111,7 +128,12 @@ export const dom = {
   removerBtn: null,
   dockRow: null,
   stepStrip: null,
-  stepPills: []
+  stepPills: [],
+  modeBar: null,
+  modeNaturalBtn: null,
+  modeAcrylicBtn: null,
+  lengthGroup: null,
+  lengthBtns: {}
 };
 
 export const layers = {
@@ -160,7 +182,11 @@ export const app = {
     nailCX: 180,
     nailTopY: 120,
     nailW: 124,
+    bedLen: 152,
+    extLen: 0,
     nailLen: 152,
+    taperStartY: 238,
+    camScale: 1,
     boxX: 70,
     boxY: 80,
     boxW: 220,
@@ -222,7 +248,7 @@ export const app = {
   resetAnim:   { active: false, start: 0, cleared: false }
 };
 
-/* Cross-module event hooks (prevents circular imports; ready for future client reactions) */
+/* Cross-module event hooks */
 export const hooks = {
   updateUI: () => {},
   buildDock: () => {},
@@ -231,7 +257,9 @@ export const hooks = {
   completeCuticles: () => {},
   completeBuff: () => {},
   completeUVCure: () => {},
-  clearAllForReset: () => {}
+  clearAllForReset: () => {},
+  setMode: () => {},
+  setLength: () => {}
 };
 
 export function initStudioDOM() {
@@ -259,6 +287,17 @@ export function initStudioDOM() {
     document.getElementById("step6"),
     document.getElementById("step7")
   ];
+
+  dom.modeBar        = document.getElementById("modeBar");
+  dom.modeNaturalBtn = document.getElementById("modeNaturalBtn");
+  dom.modeAcrylicBtn = document.getElementById("modeAcrylicBtn");
+  dom.lengthGroup    = document.getElementById("lengthGroup");
+  dom.lengthBtns     = {
+    short:  document.getElementById("lenShort"),
+    medium: document.getElementById("lenMedium"),
+    long:   document.getElementById("lenLong"),
+    xl:     document.getElementById("lenXl")
+  };
 
   const names = ["cured", "wet", "shiny", "matte", "curedShiny", "curedMatte", "buff", "oil", "temp", "fx"];
   for (let i = 0; i < names.length; i++) {
