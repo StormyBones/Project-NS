@@ -1,5 +1,5 @@
 /* =========================================================================
-   HIGH-CRAFT SALON RENDERING, TOOL SILHOUETTES & 60FPS RENDER LOOP
+   HIGH-CRAFT SALON RENDERING, TOOL SILHOUETTES & 60FPS RENDER LOOP (v1.1a)
    ========================================================================= */
 
 import {
@@ -8,6 +8,7 @@ import {
   CUTICLE_SEGS,
   EDGE_POINTS,
   CUTICLE_ANIM_MS,
+  FLASH_CURE_MS,
   BUFF_ANIM_MS,
   UV_CURE_MS,
   GLINT_MS,
@@ -20,15 +21,22 @@ import {
   clearPadBox,
   blitPadBox,
   getStep,
+  isAcrylicMode,
   isPolishStep,
+  isBrushTool,
   isBusy,
   resetIdle
 } from "./state.js";
 
 import {
+  getTipWellMetrics,
   getTargetTipPoint,
   getLiveTipPoint,
   traceFingerPath,
+  traceNaturalPlatePath,
+  traceGlueZonePath,
+  tracePrimerZonePath,
+  traceTipFormPath,
   traceNailPath
 } from "./geometry.js";
 
@@ -55,18 +63,41 @@ export function buildMattePattern() {
   }
 }
 
+/* Helper: true while Acrylic mode is still on the bare natural plate (before Flash Cure commits tip) */
+function isNaturalPlateOnly() {
+  const step = getStep();
+  return isAcrylicMode() && (step === "cuticles" || step === "tip");
+}
+
+/* Helper: "live" while raw filing edge is active, "target" once filed/buffed */
+function getActiveNailMode() {
+  const step = getStep();
+  if (step === "cuticles" || step === "tip" || step === "primer" || step === "file") {
+    return "live";
+  }
+  return "target";
+}
+
+function traceActiveBasePlate(c, nailMode) {
+  if (isNaturalPlateOnly()) {
+    traceNaturalPlatePath(c);
+  } else {
+    traceNailPath(c, nailMode);
+  }
+}
+
 /* =========================================================================
-   1. FINGER, NATURAL NAIL & PREP OVERLAYS
+   1. FINGER, NATURAL NAIL, TIP/GLUE/PRIMER & PREP OVERLAYS
    ========================================================================= */
 function drawFingerAndAnatomy() {
   const ctx = dom.ctx;
   const geom = app.geom;
-  const nailData = app.nailData;
   const cx = geom.cx;
   const fw = geom.fingerW;
   const hw = fw * 0.5;
   const fingerTipY = geom.nailTopY + geom.bedLen + geom.nailW * 0.24;
-  const nailMode = nailData.stepIndex <= 1 ? "live" : "target";
+  const nailMode = getActiveNailMode();
+  const naturalOnly = isNaturalPlateOnly();
 
   // Soft cast shadow matching real finger contour (anchored to bedLen)
   ctx.save();
@@ -83,8 +114,8 @@ function drawFingerAndAnatomy() {
   ctx.fill();
   ctx.restore();
 
-  // Subtle cast shadow under free-hanging acrylic extension
-  if (nailData.mode === "acrylic" && geom.extLen > 2) {
+  // Subtle cast shadow under free-hanging bonded acrylic extension
+  if (isAcrylicMode() && !naturalOnly && geom.extLen > 2) {
     ctx.save();
     ctx.translate(7, 11);
     traceNailPath(ctx, nailMode);
@@ -128,7 +159,7 @@ function drawFingerAndAnatomy() {
   ctx.save();
   traceFingerPath(ctx);
   ctx.clip();
-  traceNailPath(ctx, nailMode);
+  traceActiveBasePlate(ctx, nailMode);
   ctx.lineWidth = 6.5;
   ctx.strokeStyle = "rgba(148, 88, 72, 0.22)";
   ctx.stroke();
@@ -137,13 +168,79 @@ function drawFingerAndAnatomy() {
   ctx.stroke();
   ctx.restore();
 
-  // Crisp subtle edge definition along the full nail/extension silhouette
+  // Crisp subtle edge definition along the active nail silhouette
   ctx.save();
-  traceNailPath(ctx, nailMode);
+  traceActiveBasePlate(ctx, nailMode);
   ctx.lineWidth = 1.2;
   ctx.strokeStyle = "rgba(128, 84, 70, 0.22)";
   ctx.stroke();
   ctx.restore();
+}
+
+function drawPlasticTipSurface(c, ox, oy, mode, seamAlpha) {
+  const geom = app.geom;
+  const cx = geom.nailCX;
+  const hw = geom.nailW * 0.5;
+  const topY = geom.nailTopY;
+  const well = getTipWellMetrics();
+
+  c.save();
+  traceTipFormPath(c, ox, oy, mode);
+  c.clip();
+
+  const extGrad = c.createLinearGradient(0, well.sideY + oy, 0, topY + geom.nailLen + oy);
+  extGrad.addColorStop(0.00, "rgba(255, 250, 246, 0.42)");
+  extGrad.addColorStop(0.28, "rgba(252, 246, 240, 0.58)");
+  extGrad.addColorStop(1.00, "rgba(245, 238, 232, 0.76)");
+  c.fillStyle = extGrad;
+  c.fillRect(
+    cx - hw - 16 + ox,
+    well.sideY - 12 + oy,
+    geom.nailW + 32,
+    geom.nailLen + geom.nailW * 0.72
+  );
+
+  // Subtle plastic C-curve edge shading & gloss streak
+  const cCurve = c.createLinearGradient(cx - hw + ox, 0, cx + hw + ox, 0);
+  cCurve.addColorStop(0.00, "rgba(162, 122, 110, 0.22)");
+  cCurve.addColorStop(0.18, "rgba(255, 255, 255, 0.14)");
+  cCurve.addColorStop(0.42, "rgba(255, 255, 255, 0.28)");
+  cCurve.addColorStop(0.82, "rgba(255, 255, 255, 0.06)");
+  cCurve.addColorStop(1.00, "rgba(162, 122, 110, 0.22)");
+  c.fillStyle = cCurve;
+  c.fillRect(
+    cx - hw - 16 + ox,
+    well.sideY - 12 + oy,
+    geom.nailW + 32,
+    geom.nailLen + geom.nailW * 0.72
+  );
+
+  // Highlight along the curved half-well contact lip
+  if (seamAlpha > 0.02) {
+    c.strokeStyle = "rgba(255, 255, 255, " + (seamAlpha * 0.85).toFixed(2) + ")";
+    c.lineWidth = 2.0;
+    c.beginPath();
+    c.moveTo(cx - hw + ox, well.sideY + oy + 1.4);
+    c.quadraticCurveTo(cx + ox, well.ctrlY + oy + 1.4, cx + hw + ox, well.sideY + oy + 1.4);
+    c.stroke();
+
+    c.strokeStyle = "rgba(176, 126, 114, " + (seamAlpha * 0.62).toFixed(2) + ")";
+    c.lineWidth = 1.25;
+    c.beginPath();
+    c.moveTo(cx - hw + ox, well.sideY + oy);
+    c.quadraticCurveTo(cx + ox, well.ctrlY + oy, cx + hw + ox, well.sideY + oy);
+    c.stroke();
+  }
+
+  c.restore();
+
+  // Translucent plastic rim outline
+  c.save();
+  traceTipFormPath(c, ox, oy, mode);
+  c.strokeStyle = "rgba(172, 134, 122, 0.34)";
+  c.lineWidth = 1.1;
+  c.stroke();
+  c.restore();
 }
 
 function drawNaturalNail() {
@@ -152,14 +249,17 @@ function drawNaturalNail() {
   const geom = app.geom;
   const nailData = app.nailData;
   const dpr = app.dpr;
+  const step = getStep();
 
-  const mode = nailData.stepIndex <= 1 ? "live" : "target";
+  const nailMode = getActiveNailMode();
+  const naturalOnly = isNaturalPlateOnly();
   const cx = geom.nailCX;
   const hw = geom.nailW * 0.5;
   const topY = geom.nailTopY;
+  const plateLen = naturalOnly ? geom.bedLen : geom.nailLen;
 
   ctx.save();
-  traceNailPath(ctx, mode);
+  traceActiveBasePlate(ctx, nailMode);
   ctx.clip();
 
   const bedGrad = ctx.createLinearGradient(cx - hw, topY, cx + hw, topY + geom.bedLen);
@@ -168,21 +268,22 @@ function drawNaturalNail() {
   bedGrad.addColorStop(0.80, "#efc6bb");
   bedGrad.addColorStop(1.00, "#f5ece2");
   ctx.fillStyle = bedGrad;
-  ctx.fillRect(cx - hw - 8, topY - 8, geom.nailW + 16, geom.nailLen + geom.nailW * 0.65);
+  ctx.fillRect(cx - hw - 8, topY - 8, geom.nailW + 16, plateLen + geom.nailW * 0.65);
 
   ctx.fillStyle = "rgba(255, 248, 244, 0.68)";
   ctx.beginPath();
   ctx.ellipse(cx, topY + geom.nailW * 0.14, hw * 0.65, geom.nailW * 0.16, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  if (nailData.mode !== "acrylic") {
+  // Natural free-edge smile line (Natural mode + Acrylic Cuticles/Tip before bonding)
+  if (!isAcrylicMode() || naturalOnly) {
     const freeY = topY + geom.bedLen * 0.79;
     ctx.fillStyle = "rgba(251, 244, 235, 0.78)";
     ctx.beginPath();
     ctx.moveTo(cx - hw - 8, freeY);
     ctx.quadraticCurveTo(cx, freeY + geom.nailW * 0.10, cx + hw + 8, freeY);
-    ctx.lineTo(cx + hw + 8, topY + geom.nailLen + geom.nailW * 0.65);
-    ctx.lineTo(cx - hw - 8, topY + geom.nailLen + geom.nailW * 0.65);
+    ctx.lineTo(cx + hw + 8, topY + plateLen + geom.nailW * 0.65);
+    ctx.lineTo(cx - hw - 8, topY + plateLen + geom.nailW * 0.65);
     ctx.closePath();
     ctx.fill();
   }
@@ -193,14 +294,21 @@ function drawNaturalNail() {
   cCurve.addColorStop(0.84, "rgba(255, 255, 255, 0.0)");
   cCurve.addColorStop(1.00, "rgba(155, 96, 84, 0.16)");
   ctx.fillStyle = cCurve;
-  ctx.fillRect(cx - hw - 4, topY - 4, geom.nailW + 8, geom.nailLen + geom.nailW * 0.6);
+  ctx.fillRect(cx - hw - 4, topY - 4, geom.nailW + 8, plateLen + geom.nailW * 0.6);
 
+  // Bonded translucent plastic tip form (Acrylic mode from Primer onward)
+  if (isAcrylicMode() && !naturalOnly && geom.extLen > 2) {
+    const seamVis = nailData.phases.prep.buffDone ? 0.36 : 0.72;
+    drawPlasticTipSurface(ctx, 0, 0, nailMode, seamVis);
+  }
+
+  // Natural surface oil sheen & ridges (wiped away by Primer on bed, and by Buff across full nail)
   if (!nailData.phases.prep.buffDone) {
     tempCtx.save();
     tempCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     clearPadBox(tempCtx);
 
-    const oilBand = tempCtx.createLinearGradient(cx - hw * 0.55, topY, cx + hw * 0.25, topY + geom.nailLen);
+    const oilBand = tempCtx.createLinearGradient(cx - hw * 0.55, topY, cx + hw * 0.25, topY + plateLen);
     oilBand.addColorStop(0.00, "rgba(255, 253, 250, 0.00)");
     oilBand.addColorStop(0.24, "rgba(255, 253, 250, 0.44)");
     oilBand.addColorStop(0.45, "rgba(255, 253, 250, 0.16)");
@@ -208,14 +316,14 @@ function drawNaturalNail() {
     oilBand.addColorStop(1.00, "rgba(255, 253, 250, 0.00)");
     tempCtx.fillStyle = oilBand;
     tempCtx.beginPath();
-    tempCtx.ellipse(cx - hw * 0.22, topY + geom.nailLen * 0.45, hw * 0.28, geom.nailLen * 0.42, -0.06, 0, Math.PI * 2);
+    tempCtx.ellipse(cx - hw * 0.22, topY + plateLen * 0.45, hw * 0.28, plateLen * 0.42, -0.06, 0, Math.PI * 2);
     tempCtx.fill();
 
     tempCtx.strokeStyle = "rgba(255, 255, 255, 0.42)";
     tempCtx.lineWidth = 3.2;
     tempCtx.beginPath();
-    tempCtx.moveTo(cx + hw * 0.26, topY + geom.nailLen * 0.18);
-    tempCtx.quadraticCurveTo(cx + hw * 0.36, topY + geom.nailLen * 0.48, cx + hw * 0.22, topY + geom.nailLen * 0.78);
+    tempCtx.moveTo(cx + hw * 0.26, topY + plateLen * 0.18);
+    tempCtx.quadraticCurveTo(cx + hw * 0.36, topY + plateLen * 0.48, cx + hw * 0.22, topY + plateLen * 0.78);
     tempCtx.stroke();
 
     tempCtx.lineWidth = 1.05;
@@ -224,11 +332,24 @@ function drawNaturalNail() {
       tempCtx.strokeStyle = (r % 2 === 0) ? "rgba(176, 124, 112, 0.22)" : "rgba(255, 248, 242, 0.28)";
       tempCtx.beginPath();
       tempCtx.moveTo(rx, topY + geom.nailW * 0.12);
-      tempCtx.lineTo(rx, topY + geom.nailLen * 0.92);
+      tempCtx.lineTo(rx, topY + plateLen * 0.92);
       tempCtx.stroke();
     }
 
-    if (getStep() === "buff") {
+    if (step === "primer" && app.layerHas.primer) {
+      tempCtx.globalCompositeOperation = "destination-out";
+      blitPadBox(tempCtx, layers.primerCanvas);
+      tempCtx.globalCompositeOperation = "source-over";
+    } else if (isAcrylicMode() && nailData.phases.primer.done && step !== "buff") {
+      // Keep natural bed dehydrated matte after Primer while plastic tip stays glossy until Buff
+      tempCtx.globalCompositeOperation = "destination-out";
+      tracePrimerZonePath(tempCtx);
+      tempCtx.fillStyle = "#ffffff";
+      tempCtx.fill();
+      tempCtx.globalCompositeOperation = "source-over";
+    }
+
+    if (step === "buff") {
       tempCtx.globalCompositeOperation = "destination-out";
       blitPadBox(tempCtx, layers.buffCanvas);
       tempCtx.globalCompositeOperation = "source-over";
@@ -237,7 +358,33 @@ function drawNaturalNail() {
 
     blitPadBox(ctx, layers.tempCanvas);
 
-    if (getStep() === "buff") {
+    // Dehydrated primer veil on the natural bed (live during Primer, subtle persistent matte during File)
+    if (isAcrylicMode() && step === "primer" && app.layerHas.primer) {
+      tempCtx.save();
+      tempCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      clearPadBox(tempCtx);
+      blitPadBox(tempCtx, layers.primerCanvas);
+      tempCtx.globalCompositeOperation = "source-in";
+      tempCtx.fillStyle = "rgba(246, 240, 244, 0.34)";
+      tempCtx.fillRect(geom.boxX, geom.boxY, geom.boxW, geom.boxH);
+      if (layers.mattePattern) {
+        tempCtx.fillStyle = layers.mattePattern;
+        tempCtx.fillRect(geom.boxX, geom.boxY, geom.boxW, geom.boxH);
+      }
+      tempCtx.globalCompositeOperation = "source-over";
+      tempCtx.restore();
+
+      blitPadBox(ctx, layers.tempCanvas);
+    } else if (isAcrylicMode() && nailData.phases.primer.done && step === "file") {
+      ctx.save();
+      tracePrimerZonePath(ctx);
+      ctx.fillStyle = "rgba(246, 240, 244, 0.24)";
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Live matte buff reveal during Buff step
+    if (step === "buff") {
       tempCtx.save();
       tempCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
       clearPadBox(tempCtx);
@@ -259,27 +406,171 @@ function drawNaturalNail() {
     }
   } else {
     ctx.fillStyle = "rgba(250, 245, 241, 0.30)";
-    ctx.fillRect(cx - hw - 4, topY - 4, geom.nailW + 8, geom.nailLen + geom.nailW * 0.6);
+    ctx.fillRect(cx - hw - 4, topY - 4, geom.nailW + 8, plateLen + geom.nailW * 0.6);
   }
 
-   // 2-Zone Acrylic Extension overlay + subtle seam line
-  if (nailData.mode === "acrylic" && geom.extLen > 2) {
-    const seamY = geom.seamY || geom.taperStartY;
-    const extGrad = ctx.createLinearGradient(0, seamY, 0, topY + geom.nailLen);
-    extGrad.addColorStop(0.0, "rgba(255, 250, 246, 0.44)");
-    extGrad.addColorStop(1.0, "rgba(246, 239, 233, 0.68)");
-    ctx.fillStyle = extGrad;
-    ctx.fillRect(cx - hw - 12, seamY, geom.nailW + 24, geom.nailLen + geom.nailW * 0.6);
+  ctx.restore();
+}
 
-    ctx.strokeStyle = "rgba(182, 134, 122, 0.34)";
-    ctx.lineWidth = 1.2;
-    ctx.setLineDash([3, 3]);
-    ctx.beginPath();
-    ctx.moveTo(cx - hw, seamY);
-    ctx.lineTo(cx + hw, seamY);
+/* Acrylic Step 2 — Glossy nail glue, seam guide, draggable plastic tip & Flash Cure */
+function drawGlueAndTipStep(now) {
+  if (!isAcrylicMode() || getStep() !== "tip") return;
+  const ctx = dom.ctx;
+  const tempCtx = layers.tempCtx;
+  const geom = app.geom;
+  const dpr = app.dpr;
+  const nailData = app.nailData;
+  const tipPhase = nailData.phases.tip;
+  const tip = nailData.tip;
+  const cx = geom.nailCX;
+  const hw = geom.nailW * 0.5;
+  const well = getTipWellMetrics();
+
+  // 1. Free-edge glue target zone guide (before tip is snapped)
+  if (!tipPhase.placed && (!tipPhase.glueDone || app.activeTool === "glue")) {
+    ctx.save();
+    traceGlueZonePath(ctx);
+    ctx.fillStyle = tipPhase.glueDone
+      ? "rgba(62, 148, 80, 0.08)"
+      : "rgba(184, 66, 85, 0.07)";
+    ctx.fill();
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = tipPhase.glueDone
+      ? "rgba(62, 148, 80, 0.72)"
+      : "rgba(176, 68, 86, 0.62)";
+    ctx.lineWidth = 1.6;
     ctx.stroke();
-    ctx.setLineDash([]);
+    ctx.restore();
   }
+
+  // 2. Painted wet glossy nail glue band on the natural plate
+  if (app.layerHas.glue) {
+    tempCtx.save();
+    tempCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    clearPadBox(tempCtx);
+    blitPadBox(tempCtx, layers.glueCanvas);
+    tempCtx.globalCompositeOperation = "source-in";
+
+    const glueGrad = tempCtx.createLinearGradient(cx - hw, well.sideY, cx + hw, geom.nailTopY + geom.bedLen);
+    glueGrad.addColorStop(0.00, "rgba(222, 244, 255, 0.42)");
+    glueGrad.addColorStop(0.35, "rgba(255, 255, 255, 0.72)");
+    glueGrad.addColorStop(0.65, "rgba(214, 240, 255, 0.36)");
+    glueGrad.addColorStop(1.00, "rgba(255, 255, 255, 0.64)");
+    tempCtx.fillStyle = glueGrad;
+    tempCtx.fillRect(geom.boxX, geom.boxY, geom.boxW, geom.boxH);
+
+    // Specular wet glue glint streak
+    tempCtx.fillStyle = "rgba(255, 255, 255, 0.76)";
+    tempCtx.beginPath();
+    tempCtx.ellipse(
+      cx - hw * 0.24,
+      geom.nailTopY + geom.bedLen * 0.86,
+      hw * 0.34,
+      geom.nailW * 0.055,
+      -0.08,
+      0,
+      Math.PI * 2
+    );
+    tempCtx.fill();
+
+    tempCtx.globalCompositeOperation = "source-over";
+    tempCtx.restore();
+
+    ctx.save();
+    traceNaturalPlatePath(ctx);
+    ctx.clip();
+    blitPadBox(ctx, layers.tempCanvas);
+    ctx.restore();
+  }
+
+  // 3. Curved half-well seam alignment target (once glue is ready)
+  if (tipPhase.glueDone && !tipPhase.cured && !app.flashCure.active) {
+    const pulse = 0.55 + 0.45 * Math.sin(now * 0.007);
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(cx - hw, well.sideY);
+    ctx.quadraticCurveTo(cx, well.ctrlY, cx + hw, well.sideY);
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = tip.snapped
+      ? "rgba(62, 148, 80, 0.92)"
+      : "rgba(176, 68, 86, " + (0.58 + pulse * 0.30).toFixed(2) + ")";
+    ctx.lineWidth = tip.snapped ? 2.4 : 1.9;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 4. Draggable translucent plastic tip form (appears once glue is ready)
+  if (tipPhase.glueDone) {
+    const ox = tip.offsetX;
+    const oy = tip.offsetY;
+    const lift = Math.min(1, Math.hypot(ox, oy) / 72);
+
+    // Dynamic shadow: soft floating shadow while dragging, snug desk overhang shadow when snapped
+    ctx.save();
+    ctx.translate(6 + lift * 6, 9 + lift * 9);
+    traceTipFormPath(ctx, ox, oy, "live");
+    ctx.fillStyle = "rgba(92, 66, 52, " + (0.14 - lift * 0.04).toFixed(2) + ")";
+    ctx.fill();
+    ctx.restore();
+
+    drawPlasticTipSurface(ctx, ox, oy, "live", 0.85);
+
+    // Subtle green alignment glint ring while snapped and awaiting Flash Cure
+    if (tip.snapped && !tipPhase.cured && !app.flashCure.active) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(cx - hw + 2, well.sideY);
+      ctx.quadraticCurveTo(cx, well.ctrlY, cx + hw - 2, well.sideY);
+      ctx.strokeStyle = "rgba(86, 178, 106, 0.72)";
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // 5. Flash Cure UV sweep locking the tip onto the glue seam
+  if (app.flashCure.active) {
+    const dt = Math.min(1, (now - app.flashCure.start) / FLASH_CURE_MS);
+
+    ctx.save();
+    traceTipFormPath(ctx, 0, 0, "live");
+    ctx.clip();
+
+    const sweepY = well.sideY - 26 + dt * (geom.nailLen * 0.75 + 64);
+    const uvGrad = ctx.createLinearGradient(0, sweepY - 34, 0, sweepY + 34);
+    uvGrad.addColorStop(0.0, "rgba(128, 152, 255, 0)");
+    uvGrad.addColorStop(0.5, "rgba(154, 168, 255, 0.72)");
+    uvGrad.addColorStop(1.0, "rgba(128, 152, 255, 0)");
+    ctx.fillStyle = uvGrad;
+    ctx.fillRect(geom.boxX, geom.boxY, geom.boxW, geom.boxH);
+    ctx.restore();
+
+    // Seam bond flash
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(cx - hw, well.sideY);
+    ctx.quadraticCurveTo(cx, well.ctrlY, cx + hw, well.sideY);
+    ctx.strokeStyle = "rgba(216, 228, 255, " + (Math.sin(dt * Math.PI) * 0.95).toFixed(2) + ")";
+    ctx.lineWidth = 3.2;
+    ctx.stroke();
+    ctx.restore();
+
+    if (dt >= 1) hooks.completeFlashCure();
+  }
+}
+
+/* Acrylic Step 3 — Bond Primer target zone outline on the exposed natural bed */
+function drawPrimerGuide() {
+  if (!isAcrylicMode() || getStep() !== "primer") return;
+  const ctx = dom.ctx;
+  const ready = app.nailData.metrics.primer >= 0.85;
+
+  ctx.save();
+  tracePrimerZonePath(ctx);
+  ctx.setLineDash([4, 4]);
+  ctx.strokeStyle = ready ? "rgba(62, 148, 80, 0.72)" : "rgba(156, 118, 168, 0.62)";
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
   ctx.restore();
 }
 
@@ -630,7 +921,7 @@ function renderTopCoatSkinFlood(maskCanvasRef, isMatte, alphaScale) {
 }
 
 /* =========================================================================
-   3. STEP 8 — CUTICLE OIL SKIN GLOW & 3D GOLDEN BEADS
+   3. CUTICLE OIL SKIN GLOW & 3D GOLDEN BEADS
    ========================================================================= */
 function drawCuticleOil() {
   const step = getStep();
@@ -725,7 +1016,7 @@ function drawPolishLayers(now) {
   const hw = geom.nailW * 0.5;
   const topY = geom.nailTopY;
 
-  if (nailData.phases.base.done) {
+  if (nailData.phases.base.done || nailData.phases.coat1.done) {
     ctx.save();
     traceNailPath(ctx, "target");
     ctx.clip();
@@ -1110,6 +1401,150 @@ function drawSlimPusherSilhouette(c, handleLen) {
   c.closePath();
   c.fillStyle = "rgba(126, 138, 150, 0.22)";
   c.fill();
+}
+
+function drawGlueBrushSilhouette(c, handleLen) {
+  const stemJoinY = 14;
+  const collarY = 44;
+  const capTopY = collarY + 6;
+  const capBotY = Math.max(capTopY + 46, handleLen + 30);
+
+  c.save();
+  c.translate(4, 6);
+  c.fillStyle = "rgba(56, 36, 28, 0.14)";
+  c.beginPath();
+  c.moveTo(-3.2, stemJoinY);
+  c.quadraticCurveTo(-5.8, 4, -4.0, -4);
+  c.quadraticCurveTo(0, -9, 4.0, -4);
+  c.quadraticCurveTo(5.8, 4, 3.2, stemJoinY);
+  c.closePath();
+  c.fill();
+  roundRectPath(c, -2.4, stemJoinY, 4.8, collarY - stemJoinY, 2);
+  c.fill();
+  roundRectPath(c, -9.5, capTopY, 19, capBotY - capTopY, 7);
+  c.fill();
+  c.restore();
+
+  // Pearl-white brush-on nail glue cap
+  const capGrad = c.createLinearGradient(-9.5, 0, 9.5, 0);
+  capGrad.addColorStop(0.00, "#D6CBC4");
+  capGrad.addColorStop(0.32, "#FFFBF8");
+  capGrad.addColorStop(0.75, "#ECE3DC");
+  capGrad.addColorStop(1.00, "#C4B7AF");
+  c.fillStyle = capGrad;
+  roundRectPath(c, -9.5, capTopY, 19, capBotY - capTopY, 7);
+  c.fill();
+  c.strokeStyle = "rgba(126, 108, 98, 0.44)";
+  c.lineWidth = 0.8;
+  c.stroke();
+
+  // Rose-pink band on cap
+  c.fillStyle = "#D87A8E";
+  roundRectPath(c, -9.5, capTopY + 12, 19, 8, 2);
+  c.fill();
+
+  // Collar
+  c.fillStyle = "#C9A5A0";
+  roundRectPath(c, -7.2, collarY, 14.4, 7, 2.2);
+  c.fill();
+
+  // Translucent glue stem
+  c.fillStyle = "rgba(244, 240, 236, 0.90)";
+  roundRectPath(c, -2.3, stemJoinY, 4.6, collarY - stemJoinY + 1, 2);
+  c.fill();
+  c.strokeStyle = "rgba(154, 138, 128, 0.40)";
+  c.lineWidth = 0.7;
+  c.stroke();
+
+  // Tapered glue bristle tip + clear glossy droplet
+  const brGrad = c.createLinearGradient(0, stemJoinY, 0, -9);
+  brGrad.addColorStop(0.00, "#8B7D76");
+  brGrad.addColorStop(0.45, "#DDD4CE");
+  brGrad.addColorStop(0.80, "rgba(226, 244, 255, 0.92)");
+  brGrad.addColorStop(1.00, "rgba(255, 255, 255, 0.98)");
+  c.fillStyle = brGrad;
+  c.beginPath();
+  c.moveTo(-3.2, stemJoinY);
+  c.quadraticCurveTo(-5.8, 4, -4.0, -4);
+  c.quadraticCurveTo(0, -9.5, 4.0, -4);
+  c.quadraticCurveTo(5.8, 4, 3.2, stemJoinY);
+  c.closePath();
+  c.fill();
+  c.strokeStyle = "rgba(130, 142, 152, 0.46)";
+  c.lineWidth = 0.75;
+  c.stroke();
+
+  c.fillStyle = "rgba(255, 255, 255, 0.90)";
+  c.beginPath();
+  c.ellipse(-1.2, -3.2, 1.8, 3.0, -0.15, 0, Math.PI * 2);
+  c.fill();
+}
+
+function drawPrimerBrushSilhouette(c, handleLen) {
+  const stemJoinY = 14;
+  const collarY = 44;
+  const capTopY = collarY + 6;
+  const capBotY = Math.max(capTopY + 46, handleLen + 30);
+
+  c.save();
+  c.translate(4, 6);
+  c.fillStyle = "rgba(56, 36, 28, 0.14)";
+  c.beginPath();
+  c.moveTo(-3.4, stemJoinY);
+  c.quadraticCurveTo(-6.4, 4, -4.6, -4);
+  c.quadraticCurveTo(0, -8.5, 4.6, -4);
+  c.quadraticCurveTo(6.4, 4, 3.4, stemJoinY);
+  c.closePath();
+  c.fill();
+  roundRectPath(c, -2.4, stemJoinY, 4.8, collarY - stemJoinY, 2);
+  c.fill();
+  roundRectPath(c, -9.5, capTopY, 19, capBotY - capTopY, 7);
+  c.fill();
+  c.restore();
+
+  // Frosted lilac-pearl acid-free primer cap
+  const capGrad = c.createLinearGradient(-9.5, 0, 9.5, 0);
+  capGrad.addColorStop(0.00, "#A794B5");
+  capGrad.addColorStop(0.35, "#E7DCF0");
+  capGrad.addColorStop(0.76, "#C6B2D6");
+  capGrad.addColorStop(1.00, "#947FA3");
+  c.fillStyle = capGrad;
+  roundRectPath(c, -9.5, capTopY, 19, capBotY - capTopY, 7);
+  c.fill();
+  c.strokeStyle = "rgba(104, 84, 120, 0.45)";
+  c.lineWidth = 0.8;
+  c.stroke();
+
+  // Metallic silver collar
+  const colGrad = c.createLinearGradient(-7.5, 0, 7.5, 0);
+  colGrad.addColorStop(0.0, "#8B939C");
+  colGrad.addColorStop(0.4, "#F0F4F8");
+  colGrad.addColorStop(1.0, "#767E87");
+  c.fillStyle = colGrad;
+  roundRectPath(c, -7.2, collarY, 14.4, 7, 2.2);
+  c.fill();
+
+  // Stem
+  c.fillStyle = "#3A3238";
+  roundRectPath(c, -2.2, stemJoinY, 4.4, collarY - stemJoinY + 1, 2);
+  c.fill();
+
+  // Delicate matte-damped primer bristles
+  const brGrad = c.createLinearGradient(0, stemJoinY, 0, -8.5);
+  brGrad.addColorStop(0.00, "#6E6070");
+  brGrad.addColorStop(0.50, "#D4C6DA");
+  brGrad.addColorStop(1.00, "#F6EFF8");
+  c.fillStyle = brGrad;
+  c.beginPath();
+  c.moveTo(-3.4, stemJoinY);
+  c.quadraticCurveTo(-6.4, 4, -4.6, -4);
+  c.quadraticCurveTo(0, -8.5, 4.6, -4);
+  c.quadraticCurveTo(6.4, 4, 3.4, stemJoinY);
+  c.closePath();
+  c.fill();
+  c.strokeStyle = "rgba(116, 98, 126, 0.46)";
+  c.lineWidth = 0.75;
+  c.stroke();
 }
 
 function drawBufferBlockSilhouette(c, tilt) {
@@ -1581,6 +2016,79 @@ function drawAutoIdleGuidance(now) {
     return;
   }
 
+  if (step === "tip") {
+    const tipPhase = nailData.phases.tip;
+    if (!tipPhase.glueDone && app.activeTool === "glue") {
+      const gx = targets.hasGlue ? targets.glueX : geom.nailCX;
+      const gy = targets.hasGlue ? targets.glueY : geom.nailTopY + geom.bedLen * 0.85;
+      const sweepX = gx + Math.sin(now * 0.0065) * (geom.nailW * 0.22);
+      const gOff = getToolOffset();
+
+      ctx.save();
+      ctx.globalAlpha = app.idleAlpha * 0.58;
+      ctx.translate(sweepX, gy);
+      drawGlueBrushSilhouette(ctx, Math.abs(gOff.y));
+      ctx.restore();
+
+      const ringYg = Math.min(app.viewH - 36, gy - gOff.y);
+      drawHoldRing(sweepX - gOff.x, ringYg, now, "Brush glue");
+      drawGuidePill(geom.nailCX, Math.min(app.viewH - 16, ringYg + 40), "Brush glue on free edge");
+      ctx.restore();
+      return;
+    }
+
+    if (tipPhase.glueDone && !tipPhase.placed && app.activeTool === "tip") {
+      const tip = nailData.tip;
+      const tipMidY = (geom.seamY + geom.nailTopY + geom.nailLen) * 0.5 + tip.offsetY;
+      const dragX = geom.nailCX + tip.offsetX;
+      const baseY = Math.min(app.viewH - 58, tipMidY);
+      const slideUp = (now * 0.032) % 28;
+
+      ctx.strokeStyle = "rgba(176, 68, 86, 0.82)";
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(dragX, baseY + 6);
+      ctx.lineTo(dragX, baseY - 24);
+      ctx.moveTo(dragX - 6, baseY - 17);
+      ctx.lineTo(dragX, baseY - 24);
+      ctx.lineTo(dragX + 6, baseY - 17);
+      ctx.stroke();
+
+      drawHoldRing(dragX, baseY - slideUp * 0.45, now, "Drag up");
+      drawGuidePill(geom.nailCX, Math.min(app.viewH - 16, baseY + 42), "Drag tip onto seam");
+      ctx.restore();
+      return;
+    }
+
+    if (tipPhase.placed && !tipPhase.cured) {
+      drawGuidePill(geom.nailCX, Math.min(app.viewH - 22, geom.nailTopY + geom.nailLen + 36), "Tap Flash Cure to bond");
+      ctx.restore();
+      return;
+    }
+
+    ctx.restore();
+    return;
+  }
+
+  if (step === "primer" && nailData.metrics.primer < 0.85) {
+    const px = targets.hasPrimer ? targets.primerX : geom.nailCX;
+    const py = targets.hasPrimer ? targets.primerY : geom.nailTopY + geom.bedLen * 0.42;
+    const swayX = px + Math.sin(now * 0.0065) * 14;
+    const prOff = getToolOffset();
+
+    ctx.save();
+    ctx.globalAlpha = app.idleAlpha * 0.58;
+    ctx.translate(swayX, py);
+    drawPrimerBrushSilhouette(ctx, Math.abs(prOff.y));
+    ctx.restore();
+
+    const ringYp = Math.min(app.viewH - 36, py - prOff.y);
+    drawHoldRing(swayX - prOff.x, ringYp, now, "Brush primer");
+    drawGuidePill(geom.nailCX, Math.min(app.viewH - 16, ringYp + 40), "Prime natural nail bed");
+    ctx.restore();
+    return;
+  }
+
   if (step === "file" && nailData.metrics.file < 0.93) {
     let fIdx = 14;
     let fMax = -1;
@@ -1733,7 +2241,7 @@ function drawAutoIdleGuidance(now) {
    ========================================================================= */
 function drawLiveTool(now) {
   const ptr = app.ptr;
-  if (!ptr.visible) return;
+  if (!ptr.visible || app.activeTool === "tip") return;
   const ctx = dom.ctx;
   const tx = ptr.tipX;
   const ty = ptr.tipY;
@@ -1745,6 +2253,24 @@ function drawLiveTool(now) {
     ctx.translate(tx, ty);
     ctx.rotate(ptr.angle * 0.35);
     drawSlimPusherSilhouette(ctx, Math.abs(pOff.y));
+    ctx.restore();
+    return;
+  }
+
+  if (app.activeTool === "glue") {
+    const gOff = getToolOffset();
+    ctx.translate(tx, ty);
+    ctx.rotate(ptr.angle * 0.30);
+    drawGlueBrushSilhouette(ctx, Math.abs(gOff.y));
+    ctx.restore();
+    return;
+  }
+
+  if (app.activeTool === "primer") {
+    const prOff = getToolOffset();
+    ctx.translate(tx, ty);
+    ctx.rotate(ptr.angle * 0.30);
+    drawPrimerBrushSilhouette(ctx, Math.abs(prOff.y));
     ctx.restore();
     return;
   }
@@ -1797,6 +2323,11 @@ function drawLiveTool(now) {
     ctx.translate(tx, ty);
     ctx.rotate(ptr.angle * 0.25);
     drawCleanBrushSilhouette(ctx, Math.abs(cOff.y));
+    ctx.restore();
+    return;
+  }
+
+  if (!isBrushTool(app.activeTool)) {
     ctx.restore();
     return;
   }
@@ -1864,6 +2395,8 @@ export function renderFrame(now) {
 
     drawFingerAndAnatomy();
     drawNaturalNail();
+    drawGlueAndTipStep(now);
+    drawPrimerGuide();
     drawOvergrownCuticle(now);
     drawFilingGuide(now);
     drawBuffDustBreeze(now);
