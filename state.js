@@ -24,10 +24,10 @@ export const TOP_COATS = {
 };
 
 export const LENGTHS = {
-  short:  { label: "S",  mult: 1.44 },
-  medium: { label: "M",  mult: 1.72 },
-  long:   { label: "L",  mult: 2.04 },
-  xl:     { label: "XL", mult: 2.38 }
+  short:  { label: "S",  mult: 1.34 },
+  medium: { label: "M",  mult: 1.62 },
+  long:   { label: "L",  mult: 1.94 },
+  xl:     { label: "XL", mult: 2.30 }
 };
 
 export const LENGTH_ORDER = ["short", "medium", "long", "xl"];
