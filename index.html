@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>Single Nail Studio v0.9.1</title>
-  <link rel="stylesheet" href="./styles.css?v=0.9.1" />
+  <title>Single Nail Studio v1.0</title>
+  <link rel="stylesheet" href="./styles.css?v=1.0" />
 </head>
 <body>
   <div id="appRoot">
@@ -12,7 +12,7 @@
     <header id="studioHeader">
       <div class="header-top">
         <div class="title-group">
-          <span class="app-title">Single Nail Studio v0.9.1</span>
+          <span class="app-title">Single Nail Studio v1.0</span>
           <span class="status-pill" id="statusPill">
             <span class="pill-dot" id="pillDot"></span>
             <span id="pillLabel">Cuticle Pusher</span>
@@ -21,6 +21,20 @@
         <div class="header-actions">
           <button type="button" class="icon-btn" id="undoBtn" disabled>↶ Undo</button>
           <button type="button" class="icon-btn" id="removerBtn">◌ Remover</button>
+        </div>
+      </div>
+
+      <!-- Mode & Acrylic Length Bar -->
+      <div class="mode-bar" id="modeBar" aria-label="Nail mode and length">
+        <div class="mode-toggle" role="group" aria-label="Nail mode">
+          <button type="button" class="mode-btn active" id="modeNaturalBtn" data-mode="natural">Natural</button>
+          <button type="button" class="mode-btn" id="modeAcrylicBtn" data-mode="acrylic">Acrylic</button>
+        </div>
+        <div class="length-group hidden" id="lengthGroup" role="group" aria-label="Acrylic length">
+          <button type="button" class="len-btn" id="lenShort" data-length="short">S</button>
+          <button type="button" class="len-btn active" id="lenMedium" data-length="medium">M</button>
+          <button type="button" class="len-btn" id="lenLong" data-length="long">L</button>
+          <button type="button" class="len-btn" id="lenXl" data-length="xl">XL</button>
         </div>
       </div>
 
@@ -72,6 +86,6 @@
     </footer>
   </div>
 
-  <script type="module" src="./main.js?v=0.9.1"></script>
+  <script type="module" src="./main.js?v=1.0"></script>
 </body>
 </html>
