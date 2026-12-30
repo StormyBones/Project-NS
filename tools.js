@@ -23,6 +23,7 @@ import {
 import {
   getTipHalfWidth,
   getLiveTipY,
+  traceFingerPath,
   traceNailPath,
   tracePaintableRegion,
   recalcCuticles,
@@ -188,7 +189,7 @@ function clampToCuticleBorder(x, y) {
   const hw = geom.nailW * 0.5;
   const topY = geom.nailTopY;
   const archH = geom.nailW * 0.22;
-  const maxSideY = topY + geom.nailLen * 0.80;
+  const maxSideY = topY + geom.bedLen * 0.78;
 
   const maxFingerHW = geom.fingerW * 0.46;
   let px = Math.max(cx - maxFingerHW, Math.min(cx + maxFingerHW, x));
@@ -220,14 +221,18 @@ function paintOilSheen(x0, y0, x1, y1, radius, alpha) {
 
   oilCtx.save();
   oilCtx.setTransform(app.dpr, 0, 0, app.dpr, 0, 0);
-  tracePaintableRegion(oilCtx);
+  traceFingerPath(oilCtx);
   oilCtx.clip();
 
-  oilCtx.fillStyle = "rgba(255, 255, 255, " + alpha.toFixed(2) + ")";
   for (let i = 0; i <= steps; i++) {
     const t = i / steps;
     const px = x0 + dx * t;
     const py = y0 + dy * t;
+    const radGrad = oilCtx.createRadialGradient(px, py, radius * 0.15, px, py, radius);
+    radGrad.addColorStop(0.0, "rgba(255, 255, 255, " + alpha.toFixed(2) + ")");
+    radGrad.addColorStop(0.6, "rgba(255, 255, 255, " + (alpha * 0.55).toFixed(2) + ")");
+    radGrad.addColorStop(1.0, "rgba(255, 255, 255, 0)");
+    oilCtx.fillStyle = radGrad;
     oilCtx.beginPath();
     oilCtx.arc(px, py, radius, 0, Math.PI * 2);
     oilCtx.fill();
