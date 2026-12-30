@@ -1,9 +1,10 @@
 /* =========================================================================
-   DYNAMIC NAIL GEOMETRY, PAINTABLE REGION, MASKS & 128x168 PIXEL ANALYZERS
+   2-ZONE TAPERED NAIL GEOMETRY, ADAPTIVE CAMERA & 128x168 PIXEL ANALYZERS (v1.0)
    ========================================================================= */
 
 import {
   POLISHES,
+  LENGTHS,
   CUTICLE_SEGS,
   EDGE_POINTS,
   ANALYZE_W,
@@ -18,16 +19,49 @@ import {
 
 export function computeGeometry() {
   const geom = app.geom;
+  const nailData = app.nailData;
   const minDim = Math.min(app.viewW, app.viewH);
+
+  const isAcrylic = nailData.mode === "acrylic";
+  const lenCfg = LENGTHS[nailData.length] || LENGTHS.medium;
+  const lenMult = isAcrylic ? lenCfg.mult : 1.0;
+
+  // Base nail width before adaptive camera scaling
+  const baseNailW = Math.max(96, Math.min(152, minDim * 0.35));
+  const baseBedLen = baseNailW * 1.24;
+  const desiredNailLen = baseBedLen * lenMult;
+
+  // Adaptive mobile camera: ensure room at top for cuticle + bottom for "hold cap" thumb offset
+  const topMargin = isAcrylic ? Math.max(36, app.viewH * 0.10) : Math.max(54, app.viewH * 0.24);
+  const bottomReserve = Math.max(78, app.viewH * 0.20);
+  const maxAllowedLen = Math.max(120, app.viewH - topMargin - bottomReserve);
+
+  const camScale = desiredNailLen > maxAllowedLen
+    ? Math.max(0.62, maxAllowedLen / desiredNailLen)
+    : 1.0;
+
+  geom.camScale = camScale;
   geom.cx = app.viewW * 0.5;
-  geom.nailW = Math.max(96, Math.min(152, minDim * 0.35));
-  geom.nailLen = geom.nailW * 1.24;
+  geom.nailW = baseNailW * camScale;
+  geom.bedLen = baseBedLen * camScale;
+  geom.nailLen = geom.bedLen * lenMult;
+  geom.extLen = Math.max(0, geom.nailLen - geom.bedLen);
   geom.fingerW = geom.nailW * 1.50;
   geom.nailCX = geom.cx;
-  geom.nailTopY = Math.max(54, app.viewH * 0.24);
 
+  // Shift nail slightly upward for longer acrylics so the whole silhouette stays centered
+  const idealTop = (app.viewH - geom.nailLen - bottomReserve * 0.45) * 0.46;
+  geom.nailTopY = isAcrylic
+    ? Math.max(34, Math.min(topMargin + 22, idealTop))
+    : Math.max(54, app.viewH * 0.24);
+
+  // Zone 1 -> Zone 2 transition (where sidewalls begin tapering into the extension)
+  geom.taperStartY = geom.nailTopY + geom.bedLen * 0.78;
+
+  // Bounding box encloses cuticle skin, sidewalls, and full overgrown extension tip
+  const extraFilingRoom = geom.nailW * 0.42;
   geom.boxW = geom.nailW * 1.66;
-  geom.boxH = geom.nailLen * 1.68;
+  geom.boxH = geom.nailLen + geom.nailW * 0.36 + extraFilingRoom;
   geom.boxX = Math.max(0, geom.nailCX - geom.boxW * 0.5);
   geom.boxY = Math.max(0, geom.nailTopY - geom.nailW * 0.36);
 
@@ -43,11 +77,21 @@ export function computeGeometry() {
   geom.padH = Math.max(1, py1 - py0);
 }
 
+/* Half-width of the free-edge tip based on shape */
+export function getTipHalfWidth(shape) {
+  const hw = app.geom.nailW * 0.5;
+  if (shape === "coffin")   return hw * 0.62;
+  if (shape === "almond")   return hw * 0.52;
+  if (shape === "stiletto") return hw * 0.14;
+  return hw;
+}
+
 export function getTargetTipY(t, shape) {
   const geom = app.geom;
   const u = (t - 0.5) * 2;
   const absU = Math.abs(u);
   const bottom = geom.nailTopY + geom.nailLen;
+
   if (shape === "round") {
     const curve = Math.sqrt(Math.max(0, 1 - u * u));
     return bottom - geom.nailW * 0.28 * (1 - curve);
@@ -56,6 +100,17 @@ export function getTargetTipY(t, shape) {
     const sq = absU > 0.86 ? Math.pow((absU - 0.86) / 0.14, 2) * geom.nailW * 0.055 : 0;
     return bottom - sq;
   }
+  if (shape === "coffin") {
+    const cf = absU > 0.82 ? Math.pow((absU - 0.82) / 0.18, 2) * geom.nailW * 0.04 : 0;
+    return bottom - cf;
+  }
+  if (shape === "almond") {
+    return bottom - Math.pow(absU, 1.85) * geom.nailW * 0.26;
+  }
+  if (shape === "stiletto") {
+    return bottom - Math.pow(absU, 1.15) * geom.nailW * 0.16;
+  }
+  // squoval default
   const sqv = Math.pow(absU, 3.2) * geom.nailW * 0.16;
   return bottom - sqv;
 }
@@ -68,18 +123,26 @@ export function getLiveTipY(t) {
   const i1 = Math.min(EDGE_POINTS - 1, i0 + 1);
   const frac = idxF - i0;
   const extra = nailData.edgeY[i0] * (1 - frac) + nailData.edgeY[i1] * frac;
-  return getTargetTipY(t, nailData.shape) + extra * geom.nailW * 0.90;
+  return getTargetTipY(t, nailData.shape) + extra * geom.nailW * 0.85;
 }
 
+/* 2-Zone Tapered Nail Path: Zone 1 (parallel nail bed) + Zone 2 (tapered extension) */
 export function traceNailPath(c, mode) {
   const geom = app.geom;
   const nailData = app.nailData;
+  const shape = nailData.shape;
   const cx = geom.nailCX;
   const hw = geom.nailW * 0.5;
+  const tipHW = getTipHalfWidth(shape);
   const topY = geom.nailTopY;
   const archH = geom.nailW * 0.22;
+  const taperY = geom.taperStartY;
+
+  const rightTipY = (mode === "live") ? getLiveTipY(1) : getTargetTipY(1, shape);
+  const leftTipY  = (mode === "live") ? getLiveTipY(0) : getTargetTipY(0, shape);
 
   c.beginPath();
+  // Cuticle arch
   c.moveTo(cx - hw, topY + archH);
   c.bezierCurveTo(
     cx - hw, topY - archH * 0.18,
@@ -87,23 +150,42 @@ export function traceNailPath(c, mode) {
     cx + hw, topY + archH
   );
 
-  const rightY = (mode === "live") ? getLiveTipY(1) : getTargetTipY(1, nailData.shape);
-  c.lineTo(cx + hw, rightY);
+  // Right Zone 1 (parallel natural sidewall)
+  c.lineTo(cx + hw, Math.min(taperY, rightTipY));
 
+  // Right Zone 2 (tapered extension sidewall)
+  if (shape === "almond") {
+    c.quadraticCurveTo(cx + hw * 0.96, (taperY + rightTipY) * 0.55, cx + tipHW, rightTipY);
+  } else {
+    c.lineTo(cx + tipHW, rightTipY);
+  }
+
+  // Free edge across tapered tip width
   for (let i = EDGE_POINTS - 2; i >= 0; i--) {
     const t = i / (EDGE_POINTS - 1);
-    const x = cx - hw + t * geom.nailW;
-    const y = (mode === "live") ? getLiveTipY(t) : getTargetTipY(t, nailData.shape);
+    const x = cx - tipHW + t * (tipHW * 2);
+    const y = (mode === "live") ? getLiveTipY(t) : getTargetTipY(t, shape);
     c.lineTo(x, y);
   }
+
+  // Left Zone 2 (tapered extension sidewall back up to Zone 1)
+  if (shape === "almond") {
+    c.quadraticCurveTo(cx - hw * 0.96, (taperY + leftTipY) * 0.55, cx - hw, Math.min(taperY, leftTipY));
+  } else {
+    c.lineTo(cx - hw, Math.min(taperY, leftTipY));
+  }
+
   c.closePath();
 }
 
+/* 2-Zone Paintable Region: allows skin flooding around cuticle/bed sidewalls,
+   clips cleanly to tapered free-hanging extension below the fingertip */
 export function tracePaintableRegion(c) {
   const geom = app.geom;
   const shape = app.nailData.shape;
   const cx = geom.nailCX;
   const hw = geom.nailW * 0.5;
+  const tipHW = getTipHalfWidth(shape);
   const leftEdgeX = cx - hw;
   const rightEdgeX = cx + hw;
   const leftBoxX = geom.boxX;
@@ -112,24 +194,39 @@ export function tracePaintableRegion(c) {
 
   const leftCornerY = getTargetTipY(0, shape);
   const rightCornerY = getTargetTipY(1, shape);
-  const leftSidewallBottomY = Math.min(leftCornerY, geom.nailTopY + geom.nailLen * 0.85);
-  const rightSidewallBottomY = Math.min(rightCornerY, geom.nailTopY + geom.nailLen * 0.85);
+  const bedSidewallY = geom.nailTopY + geom.bedLen * 0.85;
+  const leftSidewallBottomY = Math.min(leftCornerY, bedSidewallY);
+  const rightSidewallBottomY = Math.min(rightCornerY, bedSidewallY);
+  const taperY = geom.taperStartY;
 
   c.beginPath();
   c.moveTo(leftBoxX, topBoxY);
   c.lineTo(rightBoxX, topBoxY);
   c.lineTo(rightBoxX, rightSidewallBottomY);
   c.lineTo(rightEdgeX, rightSidewallBottomY);
-  c.lineTo(rightEdgeX, rightCornerY);
 
+  // Follow right Zone 2 extension edge
+  if (shape === "almond") {
+    c.quadraticCurveTo(cx + hw * 0.96, (taperY + rightCornerY) * 0.55, cx + tipHW, rightCornerY);
+  } else {
+    c.lineTo(cx + tipHW, rightCornerY);
+  }
+
+  // Follow free edge
   for (let i = EDGE_POINTS - 2; i >= 0; i--) {
     const t = i / (EDGE_POINTS - 1);
-    const x = leftEdgeX + t * geom.nailW;
+    const x = cx - tipHW + t * (tipHW * 2);
     const y = getTargetTipY(t, shape);
     c.lineTo(x, y);
   }
 
-  c.lineTo(leftEdgeX, leftSidewallBottomY);
+  // Follow left Zone 2 extension edge back up
+  if (shape === "almond") {
+    c.quadraticCurveTo(cx - hw * 0.96, (taperY + leftCornerY) * 0.55, leftEdgeX, leftSidewallBottomY);
+  } else {
+    c.lineTo(leftEdgeX, leftSidewallBottomY);
+  }
+
   c.lineTo(leftBoxX, leftSidewallBottomY);
   c.closePath();
 }
@@ -169,7 +266,7 @@ export function buildMasks() {
     maskCtx.restore();
     const dilatedPx = maskCtx.getImageData(0, 0, ANALYZE_W, ANALYZE_H).data;
 
-    // 3. Paintable region (cuticle + sidewalls + nail; excludes below free edge)
+    // 3. Paintable region (cuticle + sidewalls + nail; excludes outside free-hanging extension)
     maskCtx.clearRect(0, 0, ANALYZE_W, ANALYZE_H);
     maskCtx.save();
     maskCtx.scale(sx, sy);
