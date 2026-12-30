@@ -26,10 +26,13 @@ import {
 } from "./state.js";
 
 import {
+  getTipHalfWidth,
   getTargetTipY,
   getLiveTipY,
+  traceFingerPath,
   traceNailPath
 } from "./geometry.js";
+
 
 import {
   spawnDust,
@@ -60,29 +63,41 @@ export function buildMattePattern() {
 function drawFingerAndAnatomy() {
   const ctx = dom.ctx;
   const geom = app.geom;
+  const nailData = app.nailData;
   const cx = geom.cx;
   const fw = geom.fingerW;
   const hw = fw * 0.5;
-  const tipY = geom.nailTopY + geom.nailLen + geom.nailW * 0.36;
+  const fingerTipY = geom.nailTopY + geom.bedLen + geom.nailW * 0.24;
+  const nailMode = nailData.stepIndex <= 1 ? "live" : "target";
 
+  // Soft cast shadow matching real finger contour (anchored to bedLen)
   ctx.save();
-  ctx.fillStyle = "rgba(112, 82, 66, 0.14)";
-  ctx.beginPath();
-  ctx.ellipse(cx + 8, tipY - geom.nailLen * 0.32, hw * 1.08, geom.nailLen * 1.24, 0, 0, Math.PI * 2);
+  ctx.translate(10, 14);
+  traceFingerPath(ctx);
+  ctx.fillStyle = "rgba(112, 82, 66, 0.06)";
   ctx.fill();
   ctx.restore();
 
   ctx.save();
-  ctx.beginPath();
-  ctx.moveTo(cx - hw * 1.06, -12);
-  ctx.lineTo(cx - hw, geom.nailTopY + geom.nailLen * 0.54);
-  ctx.bezierCurveTo(
-    cx - hw, tipY + 14,
-    cx + hw, tipY + 14,
-    cx + hw, geom.nailTopY + geom.nailLen * 0.54
-  );
-  ctx.lineTo(cx + hw * 1.06, -12);
-  ctx.closePath();
+  ctx.translate(6, 9);
+  traceFingerPath(ctx);
+  ctx.fillStyle = "rgba(112, 82, 66, 0.09)";
+  ctx.fill();
+  ctx.restore();
+
+  // Subtle cast shadow under free-hanging acrylic extension
+  if (nailData.mode === "acrylic" && geom.extLen > 2) {
+    ctx.save();
+    ctx.translate(7, 11);
+    traceNailPath(ctx, nailMode);
+    ctx.fillStyle = "rgba(96, 70, 56, 0.13)";
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Natural-sized finger skin
+  ctx.save();
+  traceFingerPath(ctx);
 
   const skinGrad = ctx.createLinearGradient(cx - hw, 0, cx + hw, 0);
   skinGrad.addColorStop(0.00, "#ca9075");
@@ -94,7 +109,7 @@ function drawFingerAndAnatomy() {
   ctx.fillStyle = skinGrad;
   ctx.fill();
 
-  const padGlow = ctx.createRadialGradient(cx, tipY - 8, 8, cx, tipY - 8, hw * 1.05);
+  const padGlow = ctx.createRadialGradient(cx, fingerTipY - 8, 8, cx, fingerTipY - 8, hw * 1.02);
   padGlow.addColorStop(0, "rgba(216, 126, 110, 0.28)");
   padGlow.addColorStop(1, "rgba(216, 126, 110, 0)");
   ctx.fillStyle = padGlow;
@@ -111,13 +126,24 @@ function drawFingerAndAnatomy() {
   }
   ctx.restore();
 
+  // Skin-fold nail groove shadow (clipped to finger so it never halos the floating extension)
   ctx.save();
-  traceNailPath(ctx, app.nailData.stepIndex <= 1 ? "live" : "target");
+  traceFingerPath(ctx);
+  ctx.clip();
+  traceNailPath(ctx, nailMode);
   ctx.lineWidth = 6.5;
   ctx.strokeStyle = "rgba(148, 88, 72, 0.22)";
   ctx.stroke();
   ctx.lineWidth = 2.2;
   ctx.strokeStyle = "rgba(128, 74, 60, 0.24)";
+  ctx.stroke();
+  ctx.restore();
+
+  // Crisp subtle edge definition along the full nail/extension silhouette
+  ctx.save();
+  traceNailPath(ctx, nailMode);
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = "rgba(128, 84, 70, 0.22)";
   ctx.stroke();
   ctx.restore();
 }
@@ -138,7 +164,7 @@ function drawNaturalNail() {
   traceNailPath(ctx, mode);
   ctx.clip();
 
-  const bedGrad = ctx.createLinearGradient(cx - hw, topY, cx + hw, topY + geom.nailLen);
+  const bedGrad = ctx.createLinearGradient(cx - hw, topY, cx + hw, topY + geom.bedLen);
   bedGrad.addColorStop(0.00, "#edc3b9");
   bedGrad.addColorStop(0.42, "#f6d6cd");
   bedGrad.addColorStop(0.80, "#efc6bb");
@@ -151,15 +177,17 @@ function drawNaturalNail() {
   ctx.ellipse(cx, topY + geom.nailW * 0.14, hw * 0.65, geom.nailW * 0.16, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  const freeY = topY + geom.nailLen * 0.79;
-  ctx.fillStyle = "rgba(251, 244, 235, 0.78)";
-  ctx.beginPath();
-  ctx.moveTo(cx - hw - 8, freeY);
-  ctx.quadraticCurveTo(cx, freeY + geom.nailW * 0.10, cx + hw + 8, freeY);
-  ctx.lineTo(cx + hw + 8, topY + geom.nailLen + geom.nailW * 0.65);
-  ctx.lineTo(cx - hw - 8, topY + geom.nailLen + geom.nailW * 0.65);
-  ctx.closePath();
-  ctx.fill();
+  if (nailData.mode !== "acrylic") {
+    const freeY = topY + geom.bedLen * 0.79;
+    ctx.fillStyle = "rgba(251, 244, 235, 0.78)";
+    ctx.beginPath();
+    ctx.moveTo(cx - hw - 8, freeY);
+    ctx.quadraticCurveTo(cx, freeY + geom.nailW * 0.10, cx + hw + 8, freeY);
+    ctx.lineTo(cx + hw + 8, topY + geom.nailLen + geom.nailW * 0.65);
+    ctx.lineTo(cx - hw - 8, topY + geom.nailLen + geom.nailW * 0.65);
+    ctx.closePath();
+    ctx.fill();
+  }
 
   const cCurve = ctx.createLinearGradient(cx - hw, 0, cx + hw, 0);
   cCurve.addColorStop(0.00, "rgba(155, 96, 84, 0.16)");
@@ -235,16 +263,17 @@ function drawNaturalNail() {
     ctx.fillStyle = "rgba(250, 245, 241, 0.30)";
     ctx.fillRect(cx - hw - 4, topY - 4, geom.nailW + 8, geom.nailLen + geom.nailW * 0.6);
   }
-     // v1.0 2-Zone Acrylic Extension overlay + subtle seam line
+
+  // 2-Zone Acrylic Extension overlay + subtle seam line
   if (nailData.mode === "acrylic" && geom.extLen > 2) {
     const seamY = geom.taperStartY;
     const extGrad = ctx.createLinearGradient(0, seamY, 0, topY + geom.nailLen);
-    extGrad.addColorStop(0.0, "rgba(255, 250, 246, 0.36)");
-    extGrad.addColorStop(1.0, "rgba(244, 237, 231, 0.56)");
+    extGrad.addColorStop(0.0, "rgba(255, 250, 246, 0.44)");
+    extGrad.addColorStop(1.0, "rgba(246, 239, 233, 0.68)");
     ctx.fillStyle = extGrad;
     ctx.fillRect(cx - hw - 12, seamY, geom.nailW + 24, geom.nailLen + geom.nailW * 0.6);
 
-    ctx.strokeStyle = "rgba(182, 134, 122, 0.36)";
+    ctx.strokeStyle = "rgba(182, 134, 122, 0.34)";
     ctx.lineWidth = 1.2;
     ctx.setLineDash([3, 3]);
     ctx.beginPath();
@@ -313,13 +342,13 @@ function drawFilingGuide(now) {
   const geom = app.geom;
   const nailData = app.nailData;
   const cx = geom.nailCX;
-  const hw = geom.nailW * 0.5;
+  const tipHW = getTipHalfWidth(nailData.shape);
 
   ctx.save();
   ctx.beginPath();
   for (let i = 0; i < EDGE_POINTS; i++) {
     const t = i / (EDGE_POINTS - 1);
-    const x = cx - hw + t * geom.nailW;
+    const x = cx - tipHW + t * (tipHW * 2);
     const y = getTargetTipY(t, nailData.shape);
     if (i === 0) ctx.moveTo(x, y);
     else ctx.lineTo(x, y);
@@ -339,6 +368,7 @@ function drawFilingGuide(now) {
   }
   ctx.restore();
 }
+
 
 function drawBuffDustBreeze(now) {
   if (!app.buffAnim.active) return;
@@ -624,9 +654,19 @@ function drawCuticleOil() {
     tempCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     clearPadBox(tempCtx);
     blitPadBox(tempCtx, layers.oilCanvas);
-    tempCtx.globalCompositeOperation = "source-in";
 
-    const dewyGrad = tempCtx.createLinearGradient(geom.boxX, geom.boxY, geom.boxX + geom.boxW, geom.boxY + geom.boxH);
+    tempCtx.globalCompositeOperation = "destination-in";
+    traceFingerPath(tempCtx);
+    tempCtx.fillStyle = "#ffffff";
+    tempCtx.fill();
+
+    tempCtx.globalCompositeOperation = "destination-out";
+    traceNailPath(tempCtx, "target");
+    tempCtx.fillStyle = "#ffffff";
+    tempCtx.fill();
+
+    tempCtx.globalCompositeOperation = "source-in";
+    const dewyGrad = tempCtx.createLinearGradient(geom.boxX, geom.boxY, geom.boxX + geom.boxW, geom.boxY + geom.bedLen);
     dewyGrad.addColorStop(0.00, "rgba(255, 224, 152, 0.24)");
     dewyGrad.addColorStop(0.35, "rgba(255, 244, 212, 0.42)");
     dewyGrad.addColorStop(0.65, "rgba(246, 200, 112, 0.26)");
@@ -1555,7 +1595,8 @@ function drawAutoIdleGuidance(now) {
       if (nailData.edgeY[j] > fMax) { fMax = nailData.edgeY[j]; fIdx = j; }
     }
     const ft = fIdx / (EDGE_POINTS - 1);
-    const fx = (geom.nailCX - geom.nailW * 0.5) + ft * geom.nailW;
+    const tipHW = getTipHalfWidth(nailData.shape);
+    const fx = (geom.nailCX - tipHW) + ft * (tipHW * 2);
     const fy = getLiveTipY(ft);
     const sweepX = fx + Math.sin(now * 0.006) * 20;
     const fOff = getToolOffset();
