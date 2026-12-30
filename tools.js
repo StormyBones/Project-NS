@@ -1,5 +1,5 @@
 /* =========================================================================
-   TACTILE TOOL PHYSICS, PARTICLES & POINTER HANDLING
+   TACTILE TOOL PHYSICS, PARTICLES & POINTER HANDLING (v1.1a)
    ========================================================================= */
 
 import {
@@ -21,16 +21,24 @@ import {
 } from "./state.js";
 
 import {
+  getInitialTipOffsetY,
+  getTipWellMetrics,
   getLiveTipPoint,
   traceFingerPath,
+  traceNaturalPlatePath,
+  tracePrimerZonePath,
   traceNailPath,
   tracePaintableRegion,
   recalcCuticles,
   recalcFile,
+  analyzeGlue,
+  analyzePrimer,
   analyzeBuff,
   analyzeOil,
   analyzeWet
 } from "./geometry.js";
+
+let glueWasDoneAtStrokeStart = false;
 
 /* =========================================================================
    PARTICLES
@@ -97,6 +105,158 @@ function applyCuticlePush(x, y, dx, dy) {
     }
     recalcCuticles();
     hooks.updateUI();
+  }
+}
+
+/* Acrylic Step 2 Beat 1 — Brush nail glue onto the lower natural free edge */
+function applyGlue(x0, y0, x1, y1) {
+  const geom = app.geom;
+  const glueCtx = layers.glueCtx;
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const dist = Math.hypot(dx, dy);
+  const rx = geom.nailW * 0.145;
+  const ry = geom.nailW * 0.090;
+  const steps = Math.max(1, Math.ceil(dist / 2.6));
+
+  glueCtx.save();
+  glueCtx.setTransform(app.dpr, 0, 0, app.dpr, 0, 0);
+  traceNaturalPlatePath(glueCtx);
+  glueCtx.clip();
+  glueCtx.fillStyle = "rgba(255, 255, 255, 0.36)";
+
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const px = x0 + dx * t;
+    const py = y0 + dy * t;
+    glueCtx.beginPath();
+    glueCtx.ellipse(px, py, rx, ry, app.ptr.angle * 0.28, 0, Math.PI * 2);
+    glueCtx.fill();
+  }
+  glueCtx.restore();
+
+  app.layerHas.glue = true;
+
+  const now = performance.now();
+  if (now - app.lastAnalyzeAt >= ANALYZE_MS) {
+    app.lastAnalyzeAt = now;
+    analyzeGlue();
+  }
+}
+
+/* Acrylic Step 2 Beat 2 — Drag and snap the translucent half-well plastic tip */
+function beginTipDrag(pt) {
+  const tipPhase = app.nailData.phases.tip;
+  if (tipPhase.cured) return false;
+  if (!tipPhase.glueDone) {
+    showToast("Brush nail glue on the free edge first");
+    setTimeout(hideToast, 1700);
+    return false;
+  }
+
+  const tip = app.nailData.tip;
+  app.tipDrag.active = true;
+  app.tipDrag.grabOffsetX = pt.x - tip.offsetX;
+  app.tipDrag.grabOffsetY = pt.y - tip.offsetY;
+  return true;
+}
+
+function moveTipDrag(pt) {
+  if (!app.tipDrag.active) return;
+  const geom = app.geom;
+  const tip = app.nailData.tip;
+
+  const maxX = geom.nailW * 0.85;
+  const minY = -geom.nailW * 0.22;
+  const maxY = Math.max(getInitialTipOffsetY() + 34, 118);
+
+  const rawOX = Math.max(-maxX, Math.min(maxX, pt.x - app.tipDrag.grabOffsetX));
+  const rawOY = Math.max(minY, Math.min(maxY, pt.y - app.tipDrag.grabOffsetY));
+
+  const dist = Math.hypot(rawOX, rawOY);
+  const pullDist = Math.max(22, geom.nailW * 0.20);
+  const snapDist = Math.max(14, geom.nailW * 0.13);
+
+  if (dist < pullDist) {
+    const pull = 1 - dist / pullDist;
+    tip.offsetX = rawOX * (1 - pull * 0.74);
+    tip.offsetY = rawOY * (1 - pull * 0.74);
+    tip.snapped = dist < snapDist;
+  } else {
+    tip.offsetX = rawOX;
+    tip.offsetY = rawOY;
+    tip.snapped = false;
+  }
+
+  app.nailData.phases.tip.placed = tip.snapped;
+  hooks.updateUI();
+}
+
+function endTipDrag() {
+  if (!app.tipDrag.active) return;
+  app.tipDrag.active = false;
+
+  const geom = app.geom;
+  const tip = app.nailData.tip;
+  const snapDist = Math.max(22, geom.nailW * 0.20);
+
+  if (tip.snapped || Math.hypot(tip.offsetX, tip.offsetY) < snapDist) {
+    tip.offsetX = 0;
+    tip.offsetY = 0;
+    tip.snapped = true;
+    app.nailData.phases.tip.placed = true;
+
+    const well = getTipWellMetrics();
+    for (let i = 0; i < 6; i++) {
+      const t = (i + 0.5) / 6;
+      const sx = (geom.nailCX - geom.nailW * 0.44) + t * (geom.nailW * 0.88);
+      const sy = well.sideY + Math.sin(t * Math.PI) * (well.midY - well.sideY);
+      spawnOilSparkle(sx, sy);
+    }
+
+    showToast("Tip aligned! Tap Flash Cure");
+    setTimeout(hideToast, 1800);
+  } else {
+    tip.snapped = false;
+    app.nailData.phases.tip.placed = false;
+  }
+
+  hooks.updateUI();
+}
+
+/* Acrylic Step 3 — Brush acid-free Bond Primer onto exposed natural nail bed */
+function applyPrimer(x0, y0, x1, y1) {
+  const geom = app.geom;
+  const primerCtx = layers.primerCtx;
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const dist = Math.hypot(dx, dy);
+  const rx = geom.nailW * 0.165;
+  const ry = geom.nailW * 0.115;
+  const steps = Math.max(1, Math.ceil(dist / 2.8));
+
+  primerCtx.save();
+  primerCtx.setTransform(app.dpr, 0, 0, app.dpr, 0, 0);
+  tracePrimerZonePath(primerCtx);
+  primerCtx.clip();
+  primerCtx.fillStyle = "rgba(255, 255, 255, 0.36)";
+
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const px = x0 + dx * t;
+    const py = y0 + dy * t;
+    primerCtx.beginPath();
+    primerCtx.ellipse(px, py, rx, ry, app.ptr.angle * 0.28, 0, Math.PI * 2);
+    primerCtx.fill();
+  }
+  primerCtx.restore();
+
+  app.layerHas.primer = true;
+
+  const now = performance.now();
+  if (now - app.lastAnalyzeAt >= ANALYZE_MS) {
+    app.lastAnalyzeAt = now;
+    analyzePrimer();
   }
 }
 
@@ -179,7 +339,7 @@ function applyBuff(x0, y0, x1, y1) {
   }
 }
 
-/* Step 8 Beat 1 — Clamp oil drop naturally onto cuticle arch / sidewall skin (outside nail plate) */
+/* Cuticle Oil Beat 1 — Clamp oil drop naturally onto cuticle arch / sidewall skin */
 function clampToCuticleBorder(x, y) {
   const geom = app.geom;
   const cx = geom.nailCX;
@@ -430,6 +590,9 @@ function applyAcetone(x0, y0, x1, y1) {
 export function getToolOffset() {
   const nw = app.geom.nailW;
   const tool = app.activeTool;
+  if (tool === "tip") {
+    return { x: 0, y: 0 };
+  }
   if (tool === "pusher") {
     return { x: 0, y: -Math.round(Math.max(95, Math.min(115, nw * 0.88))) };
   }
@@ -439,7 +602,7 @@ export function getToolOffset() {
   if (tool === "buffer") {
     return { x: 0, y: -Math.round(Math.max(76, Math.min(92, nw * 0.68))) };
   }
-  if (tool === "clean" || tool === "oil_dropper") {
+  if (tool === "glue" || tool === "primer" || tool === "clean" || tool === "oil_dropper") {
     return { x: 0, y: -Math.round(Math.max(88, Math.min(108, nw * 0.82))) };
   }
   if (tool === "oil_massage") {
@@ -462,6 +625,20 @@ export function onPointerDown(e) {
   if (ptr.down && ptr.id !== e.pointerId) return;
 
   const pt = getPoint(e);
+
+  if (app.activeTool === "tip") {
+    if (!beginTipDrag(pt)) return;
+    ptr.down = true;
+    ptr.visible = false;
+    ptr.id = e.pointerId;
+    ptr.rawX = pt.x;
+    ptr.rawY = pt.y;
+    app.idleAlpha = 0;
+    try { dom.canvas.setPointerCapture(e.pointerId); } catch (err) {}
+    hooks.pushUndo();
+    return;
+  }
+
   const off = getToolOffset();
 
   ptr.down = true;
@@ -483,7 +660,12 @@ export function onPointerDown(e) {
   try { dom.canvas.setPointerCapture(e.pointerId); } catch (err) {}
   hooks.pushUndo();
 
-  if (app.activeTool === "buffer") applyBuff(ptr.tipX, ptr.tipY, ptr.tipX, ptr.tipY);
+  if (app.activeTool === "glue") {
+    glueWasDoneAtStrokeStart = app.nailData.phases.tip.glueDone;
+    applyGlue(ptr.tipX, ptr.tipY, ptr.tipX, ptr.tipY);
+  }
+  else if (app.activeTool === "primer") applyPrimer(ptr.tipX, ptr.tipY, ptr.tipX, ptr.tipY);
+  else if (app.activeTool === "buffer") applyBuff(ptr.tipX, ptr.tipY, ptr.tipX, ptr.tipY);
   else if (app.activeTool === "clean") applyAcetone(ptr.tipX, ptr.tipY, ptr.tipX, ptr.tipY);
   else if (app.activeTool === "oil_dropper") applyOilDrop(ptr.tipX, ptr.tipY);
   else if (app.activeTool === "oil_massage") applyOilMassage(ptr.tipX, ptr.tipY, ptr.tipX, ptr.tipY);
@@ -496,6 +678,14 @@ export function onPointerMove(e) {
   if (!ptr.down || ptr.id !== e.pointerId) return;
 
   const pt = getPoint(e);
+
+  if (app.activeTool === "tip") {
+    ptr.rawX = pt.x;
+    ptr.rawY = pt.y;
+    moveTipDrag(pt);
+    return;
+  }
+
   const off = getToolOffset();
   const targetX = pt.x + off.x;
   const targetY = pt.y + off.y;
@@ -529,17 +719,28 @@ export function onPointerMove(e) {
   }
 
   if (app.activeTool === "pusher") applyCuticlePush(ptr.tipX, ptr.tipY, dx, dy);
+  else if (app.activeTool === "glue") applyGlue(ptr.lastX, ptr.lastY, ptr.tipX, ptr.tipY);
+  else if (app.activeTool === "primer") applyPrimer(ptr.lastX, ptr.lastY, ptr.tipX, ptr.tipY);
   else if (app.activeTool === "file") applyFiling(ptr.tipX, ptr.tipY, dx, dy);
   else if (app.activeTool === "buffer") applyBuff(ptr.lastX, ptr.lastY, ptr.tipX, ptr.tipY);
   else if (app.activeTool === "clean") applyAcetone(ptr.lastX, ptr.lastY, ptr.tipX, ptr.tipY);
   else if (app.activeTool === "oil_dropper") applyOilDrop(ptr.tipX, ptr.tipY);
   else if (app.activeTool === "oil_massage") applyOilMassage(ptr.lastX, ptr.lastY, ptr.tipX, ptr.tipY);
-  else applyPolish(ptr.lastX, ptr.lastY, ptr.tipX, ptr.tipY);
+  else if (isBrushTool(app.activeTool)) applyPolish(ptr.lastX, ptr.lastY, ptr.tipX, ptr.tipY);
 }
 
 export function onPointerUp(e) {
   const ptr = app.ptr;
   if (!ptr.down || ptr.id !== e.pointerId) return;
+
+  if (app.activeTool === "tip") {
+    endTipDrag();
+    ptr.down = false;
+    ptr.visible = false;
+    ptr.id = null;
+    resetIdle(750);
+    return;
+  }
 
   if (isBrushTool(app.activeTool)) {
     const pt = getPoint(e);
@@ -559,7 +760,18 @@ export function onPointerUp(e) {
 
   // Immediate final analysis on lift
   const step = getStep();
-  if (step === "buff") analyzeBuff();
+  if (step === "tip" && app.activeTool === "glue") {
+    analyzeGlue();
+    if (!glueWasDoneAtStrokeStart && app.nailData.phases.tip.glueDone && !app.nailData.phases.tip.placed) {
+      app.activeTool = "tip";
+      hooks.buildDock();
+      hooks.updateUI();
+      showToast("Glue ready — drag the tip onto the seam!");
+      setTimeout(hideToast, 1900);
+    }
+  }
+  else if (step === "primer") analyzePrimer();
+  else if (step === "buff") analyzeBuff();
   else if (step === "oil") analyzeOil();
   else if (isPolishStep(step)) analyzeWet(app.activeTool === "clean");
   else hooks.updateUI();
