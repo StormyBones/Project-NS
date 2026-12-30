@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Single Nail Studio v0.9.1</title>
+  <link rel="stylesheet" href="./styles.css?v=0.9.1" />
+</head>
+<body>
+  <div id="appRoot">
+    <!-- 1. Compact Header -->
+    <header id="studioHeader">
+      <div class="header-top">
+        <div class="title-group">
+          <span class="app-title">Single Nail Studio v0.9.1</span>
+          <span class="status-pill" id="statusPill">
+            <span class="pill-dot" id="pillDot"></span>
+            <span id="pillLabel">Cuticle Pusher</span>
+          </span>
+        </div>
+        <div class="header-actions">
+          <button type="button" class="icon-btn" id="undoBtn" disabled>↶ Undo</button>
+          <button type="button" class="icon-btn" id="removerBtn">◌ Remover</button>
+        </div>
+      </div>
+
+      <!-- 8-Step Progress Strip -->
+      <div class="step-strip" id="stepStrip" aria-label="Manicure progress">
+        <span class="step-pill active" id="step0">Cuticles</span>
+        <span class="step-dot">·</span>
+        <span class="step-pill" id="step1">File</span>
+        <span class="step-dot">·</span>
+        <span class="step-pill" id="step2">Buff</span>
+        <span class="step-dot">·</span>
+        <span class="step-pill" id="step3">Base</span>
+        <span class="step-dot">·</span>
+        <span class="step-pill" id="step4">Coat 1</span>
+        <span class="step-dot">·</span>
+        <span class="step-pill" id="step5">Coat 2</span>
+        <span class="step-dot">·</span>
+        <span class="step-pill" id="step6">Top</span>
+        <span class="step-dot">·</span>
+        <span class="step-pill" id="step7">Oil</span>
+      </div>
+
+      <!-- Live Coverage Progress Bar & Contextual Action Button -->
+      <div class="progress-row">
+        <div class="progress-col">
+          <div class="progress-labels">
+            <span id="progressText">0% cleared</span>
+            <span class="badge-chip" id="badgeChip"></span>
+          </div>
+          <div class="bar-track">
+            <div class="bar-fill" id="barFill"></div>
+          </div>
+        </div>
+        <button type="button" class="next-btn" id="nextBtn" disabled>Next: File →</button>
+      </div>
+    </header>
+
+    <!-- 2. Main Studio Canvas -->
+    <main id="stageWrap">
+      <canvas id="studioCanvas"></canvas>
+      <div id="stageToast"></div>
+    </main>
+
+    <!-- 3. Floating Bottom Tool Dock -->
+    <footer id="dockShell">
+      <div id="bottomDock">
+        <div class="dock-row" id="dockRow"></div>
+      </div>
+    </footer>
+  </div>
+
+  <script type="module" src="./main.js?v=0.9.1"></script>
+</body>
+</html>
