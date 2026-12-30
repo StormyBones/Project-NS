@@ -201,6 +201,7 @@ function clearAllForReset() {
 }
 
 function setMode(nextMode) {
+  if (app.nailData.stepIndex > 0) return;
   if (isBusy()) return;
   if (nextMode !== "natural" && nextMode !== "acrylic") return;
   if (app.nailData.mode === nextMode) return;
@@ -216,6 +217,7 @@ function setMode(nextMode) {
 }
 
 function setLength(nextLength) {
+  if (app.nailData.stepIndex > 0) return;
   if (isBusy()) return;
   if (app.nailData.mode !== "acrylic" || app.nailData.length === nextLength) return;
 
