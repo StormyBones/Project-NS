@@ -1,5 +1,5 @@
 /* =========================================================================
-   STATE, CONSTANTS, OFFSCREEN BUFFERS & SHARED HELPERS (v1.1a3)
+   STATE, CONSTANTS, OFFSCREEN BUFFERS & SHARED HELPERS (v1.1a4)
    ========================================================================= */
 
 export const POLISHES = [
@@ -63,7 +63,8 @@ export const BUFF_ANIM_MS    = 650;
 export const UV_CURE_MS      = 750;
 export const GLINT_MS        = 780;
 export const RESET_ANIM_MS   = 520;
-export const ANALYZE_MS      = 180;
+export const ANALYZE_MS      = 340;
+export const UI_THROTTLE_MS  = 65;
 
 /* =========================================================================
    NAIL DATA FACTORIES
@@ -193,6 +194,8 @@ export const app = {
   activePolish: POLISHES[0],
   undoStack: [],
   lastAnalyzeAt: 0,
+  lastUiAt: 0,
+  renderVer: 0,
   lastCenteredStep: -1,
 
   nailMaskIndices: [],
@@ -369,6 +372,10 @@ export function initStudioDOM() {
 /* =========================================================================
    WEBVIEW-SAFE HELPERS & BOUNDING-BOX COMPOSITING UTILITIES
    ========================================================================= */
+export function markRenderDirty() {
+  app.renderVer = (app.renderVer + 1) | 0;
+}
+
 export function roundRectPath(c, x, y, w, h, r) {
   const rad = Math.max(0, Math.min(r, Math.min(w, h) * 0.5));
   c.beginPath();
@@ -498,6 +505,7 @@ export function restoreBox(targetCtx, snapBox) {
   targetCtx.clearRect(0, 0, targetCtx.canvas.width, targetCtx.canvas.height);
   targetCtx.drawImage(snapBox.canvas, 0, 0, snapBox.sw, snapBox.sh, snapBox.sx, snapBox.sy, snapBox.sw, snapBox.sh);
   targetCtx.setTransform(app.dpr, 0, 0, app.dpr, 0, 0);
+  markRenderDirty();
 }
 
 export function cloneTipState(tip) {
