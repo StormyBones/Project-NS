@@ -1,5 +1,5 @@
 /* =========================================================================
-   STATE, CONSTANTS, OFFSCREEN BUFFERS & SHARED HELPERS (v1.1a)
+   STATE, CONSTANTS, OFFSCREEN BUFFERS & SHARED HELPERS (v1.1a3)
    ========================================================================= */
 
 export const POLISHES = [
@@ -24,10 +24,10 @@ export const TOP_COATS = {
 };
 
 export const LENGTHS = {
-  short:  { label: "S",  mult: 1.34 },
-  medium: { label: "M",  mult: 1.62 },
-  long:   { label: "L",  mult: 1.94 },
-  xl:     { label: "XL", mult: 2.30 }
+  short:  { label: "S",  mult: 1.30 },
+  medium: { label: "M",  mult: 1.55 },
+  long:   { label: "L",  mult: 1.86 },
+  xl:     { label: "XL", mult: 2.18 }
 };
 
 export const LENGTH_ORDER = ["short", "medium", "long", "xl"];
@@ -52,7 +52,7 @@ export const STEPS       = STEPS_BY_MODE.natural;
 export const STEP_LABELS = STEP_LABELS_BY_MODE.natural;
 
 export const CUTICLE_SEGS = 32;
-export const EDGE_POINTS  = 29;
+export const EDGE_POINTS  = 41;
 export const ANALYZE_W    = 128;
 export const ANALYZE_H    = 168;
 export const MAX_UNDO     = 15;
@@ -91,10 +91,11 @@ export function createOvergrownEdge() {
   return arr;
 }
 
+/* Acrylic starts as an uncut straight-walled square tip (1.0 = full raw outline, 0.0 = filed to guide) */
 export function createAcrylicTipEdge() {
   const arr = [];
   for (let i = 0; i < EDGE_POINTS; i++) {
-    arr.push(0.19);
+    arr.push(1.0);
   }
   return arr;
 }
@@ -103,7 +104,6 @@ export function createFreshNailData(mode = "natural", length = "medium") {
   const isAcrylic = mode === "acrylic";
   const rawEdge = isAcrylic ? createAcrylicTipEdge() : createOvergrownEdge();
   return {
-
     mode: isAcrylic ? "acrylic" : "natural",
     length: LENGTHS[length] ? length : "medium",
     shape: isAcrylic ? "coffin" : "squoval",
