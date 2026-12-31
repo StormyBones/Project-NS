@@ -326,6 +326,11 @@ function drawNaturalNail() {
     tempCtx.quadraticCurveTo(cx + hw * 0.36, topY + plateLen * 0.48, cx + hw * 0.22, topY + plateLen * 0.78);
     tempCtx.stroke();
 
+        tempCtx.save();
+    if (isAcrylicMode() && !naturalOnly) {
+      tracePrimerZonePath(tempCtx);
+      tempCtx.clip();
+    }
     tempCtx.lineWidth = 1.05;
     for (let r = -3; r <= 3; r++) {
       const rx = cx + r * (geom.nailW * 0.115);
@@ -335,6 +340,7 @@ function drawNaturalNail() {
       tempCtx.lineTo(rx, topY + plateLen * 0.92);
       tempCtx.stroke();
     }
+    tempCtx.restore();
 
     if (step === "primer" && app.layerHas.primer) {
       tempCtx.globalCompositeOperation = "destination-out";
@@ -1280,7 +1286,7 @@ function drawParticles() {
 /* =========================================================================
    5. SHARED TOOL SILHOUETTES & AUTO-IDLE PLACEMENT GUIDANCE
    ========================================================================= */
-function drawHoldRing(x, y, now, label) {
+function drawHoldRing(x, y, now) {
   const ctx = dom.ctx;
   const pulse = 0.5 + 0.5 * Math.sin(now * 0.006);
   ctx.save();
@@ -1294,13 +1300,6 @@ function drawHoldRing(x, y, now, label) {
   ctx.arc(x, y, 7, 0, Math.PI * 2);
   ctx.fillStyle = "rgba(184, 66, 85, 0.26)";
   ctx.fill();
-
-  if (label) {
-    ctx.font = "600 10px -apple-system, BlinkMacSystemFont, sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillStyle = "rgba(74, 52, 46, 0.90)";
-    ctx.fillText(label, x, y + 29);
-  }
   ctx.restore();
 }
 
