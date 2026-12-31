@@ -1,9 +1,10 @@
 /* =========================================================================
-   UNDO STACK, MODE/LENGTH SWITCHING, UV CURE, RESIZE & BOOTSTRAP (v1.1a)
+   UNDO STACK, MODE/LENGTH SWITCHING, ACRYLIC FLOW, UV CURE & BOOTSTRAP (v1.1b)
    ========================================================================= */
 
 import {
   POLISHES,
+  ACRYLIC_POWDERS,
   BASE_COAT,
   SHAPES_BY_MODE,
   CUTICLE_SEGS,
@@ -15,6 +16,7 @@ import {
   app,
   hooks,
   initStudioDOM,
+  markRenderDirty,
   blitPadBox,
   isAcrylicMode,
   getSteps,
@@ -29,7 +31,8 @@ import {
   cloneBox,
   restoreBox,
   cloneTipState,
-  cloneOilBeads
+  cloneOilBeads,
+  cloneLiveBead
 } from "./state.js";
 
 import {
@@ -37,10 +40,13 @@ import {
   getInitialTipOffsetY,
   traceNailPath,
   buildMasks,
+  buildRefineEdgeFromAcrylic,
   recalcCuticles,
   recalcFile,
+  recalcRefine,
   analyzeGlue,
   analyzePrimer,
+  analyzeAcrylic,
   analyzeBuff,
   analyzeOil,
   analyzeWet,
@@ -51,7 +57,8 @@ import {
 import {
   onPointerDown,
   onPointerMove,
-  onPointerUp
+  onPointerUp,
+  commitLiveBead
 } from "./tools.js";
 
 import {
@@ -69,6 +76,17 @@ function goToStep(stepName) {
   const steps = getSteps();
   const idx = steps.indexOf(stepName);
   app.nailData.stepIndex = idx >= 0 ? idx : steps.length - 1;
+}
+
+function resetAcrylicRuntime() {
+  app.acrylic.monomerLevel = 0;
+  app.acrylic.beadSize = 0;
+  app.acrylic.beadPowderId = app.activePowder.id;
+  app.acrylic.holdingPowder = false;
+  app.acrylic.powderHoldStart = 0;
+  app.acrylic.potAnim = { active: false, pot: null, start: 0 };
+  app.acrylic.liveBead = null;
+  app.acrylic.setAnim = { active: false, start: 0 };
 }
 
 /* =========================================================================
@@ -94,6 +112,8 @@ function pushUndo() {
         tool: app.activeTool
       };
     }
+  } else if (step === "file") {
+    snap = { step, shape: nailData.shape, edgeY: nailData.edgeY.slice() };
   } else if (step === "primer") {
     const pr = cloneBox(layers.primerCanvas);
     if (pr) {
@@ -103,8 +123,22 @@ function pushUndo() {
         hasPrimer: app.layerHas.primer
       };
     }
-  } else if (step === "file") {
-    snap = { step, shape: nailData.shape, edgeY: nailData.edgeY.slice() };
+  } else if (step === "acrylic") {
+    const ac = cloneBox(layers.acrylicCanvas);
+    if (ac) {
+      snap = {
+        step,
+        box: ac,
+        hasAcrylic: app.layerHas.acrylic,
+        liveBead: cloneLiveBead(app.acrylic.liveBead),
+        beadSize: app.acrylic.beadSize,
+        beadPowderId: app.acrylic.beadPowderId,
+        monomerLevel: app.acrylic.monomerLevel,
+        acrylicPowder: nailData.acrylicPowder
+      };
+    }
+  } else if (step === "refine") {
+    snap = { step, refineEdge: nailData.refineEdge.slice() };
   } else if (step === "buff") {
     const b = cloneBox(layers.buffCanvas);
     if (b) snap = { step, box: b };
@@ -163,16 +197,33 @@ function performUndo() {
     app.activeTool = snap.tool || "glue";
     analyzeGlue();
     buildDock();
-  } else if (snap.step === "primer" && snap.box) {
-    restoreBox(layers.primerCtx, snap.box);
-    app.layerHas.primer = !!snap.hasPrimer;
-    analyzePrimer();
   } else if (snap.step === "file") {
     app.nailData.shape = snap.shape;
     app.nailData.edgeY = snap.edgeY.slice();
     recalcFile();
     app.fileGlint.played = app.nailData.metrics.file >= 0.93;
+    markRenderDirty();
     buildDock();
+  } else if (snap.step === "primer" && snap.box) {
+    restoreBox(layers.primerCtx, snap.box);
+    app.layerHas.primer = !!snap.hasPrimer;
+    analyzePrimer();
+  } else if (snap.step === "acrylic" && snap.box) {
+    restoreBox(layers.acrylicCtx, snap.box);
+    app.layerHas.acrylic = !!snap.hasAcrylic;
+    app.acrylic.liveBead = cloneLiveBead(snap.liveBead);
+    app.acrylic.beadSize = snap.beadSize || 0;
+    app.acrylic.beadPowderId = snap.beadPowderId || app.activePowder.id;
+    if (typeof snap.monomerLevel === "number") app.acrylic.monomerLevel = snap.monomerLevel;
+    if (snap.acrylicPowder) app.nailData.acrylicPowder = snap.acrylicPowder;
+    analyzeAcrylic(false);
+    updateUI();
+  } else if (snap.step === "refine") {
+    app.nailData.refineEdge = snap.refineEdge.slice();
+    recalcRefine();
+    app.fileGlint.played = app.nailData.metrics.refine >= 0.93;
+    markRenderDirty();
+    updateUI();
   } else if (snap.step === "buff" && snap.box) {
     restoreBox(layers.buffCtx, snap.box);
     analyzeBuff();
@@ -189,6 +240,7 @@ function performUndo() {
     app.layerHas.shiny = !!snap.hasShiny;
     app.layerHas.matte = !!snap.hasMatte;
     analyzeWet(false);
+    app.topFloodPending = app.nailData.metrics.flooded;
   } else if (snap.box) {
     restoreBox(layers.wetCtx, snap.box);
     app.layerHas.wet = !!snap.hasWet;
@@ -204,6 +256,7 @@ function triggerReset() {
   app.ptr.down = false;
   app.ptr.visible = false;
   app.tipDrag.active = false;
+  app.acrylic.holdingPowder = false;
   updateUI();
 }
 
@@ -218,18 +271,21 @@ function clearLayerBuffers() {
   layers.curedMatteCtx.clearRect(0, 0, w, h);
   layers.glueCtx.clearRect(0, 0, w, h);
   layers.primerCtx.clearRect(0, 0, w, h);
+  layers.acrylicCtx.clearRect(0, 0, w, h);
   layers.buffCtx.clearRect(0, 0, w, h);
   layers.oilCtx.clearRect(0, 0, w, h);
   layers.fxCtx.clearRect(0, 0, w, h);
 
   app.layerHas.glue = false;
   app.layerHas.primer = false;
+  app.layerHas.acrylic = false;
   app.layerHas.wet = false;
   app.layerHas.shiny = false;
   app.layerHas.matte = false;
   app.layerHas.curedShiny = false;
   app.layerHas.curedMatte = false;
   app.layerHas.oil = false;
+  app.topFloodPending = false;
 
   app.dustParticles = [];
   app.gritSparkles = [];
@@ -241,9 +297,12 @@ function clearLayerBuffers() {
   app.flashCure.active = false;
   app.fileGlint.played = false;
   app.lastCenteredStep = -1;
+  resetAcrylicRuntime();
+  markRenderDirty();
 }
 
 function clearAllForReset() {
+  app.activePowder = ACRYLIC_POWDERS[1];
   clearLayerBuffers();
   const prevMode = app.nailData.mode;
   const prevLen = app.nailData.length;
@@ -262,6 +321,7 @@ function setMode(nextMode) {
   if (nextMode !== "natural" && nextMode !== "acrylic") return;
   if (app.nailData.mode === nextMode) return;
 
+  app.activePowder = ACRYLIC_POWDERS[1];
   clearLayerBuffers();
   app.nailData = createFreshNailData(nextMode, app.nailData.length);
   app.activeTool = "pusher";
@@ -322,14 +382,46 @@ function setLength(nextLength) {
     app.nailData.tip.offsetY = getInitialTipOffsetY();
   }
 
+  markRenderDirty();
   buildMasks();
   if (step === "tip") analyzeGlue();
   buildDock();
 }
 
 /* =========================================================================
-   2. STEP PROGRESSION, FLASH CURE & UV CURE TRANSITIONS
+   2. STEP PROGRESSION, FLASH CURE, AIR-SET ACRYLIC & UV CURE TRANSITIONS
    ========================================================================= */
+function skipToTopCoat() {
+  if (isBusy() || !isAcrylicMode() || getStep() !== "coat1" || app.layerHas.wet) return;
+  const nailData = app.nailData;
+  const w = app.viewW;
+  const h = app.viewH;
+
+  nailData.phases.coat1 = { done: false, skipped: true };
+  nailData.phases.coat2 = { done: false, skipped: true };
+  nailData.metrics.coverage = 0;
+  nailData.metrics.flooded = false;
+
+  layers.wetCtx.clearRect(0, 0, w, h);
+  layers.shinyCtx.clearRect(0, 0, w, h);
+  layers.matteCtx.clearRect(0, 0, w, h);
+  app.layerHas.wet = false;
+  app.layerHas.shiny = false;
+  app.layerHas.matte = false;
+  app.topFloodPending = false;
+  app.undoStack = [];
+  app.outlineAlpha = 0;
+
+  goToStep("top");
+  app.activeTool = "top_shiny";
+  markRenderDirty();
+  resetIdle(300);
+  buildDock();
+  analyzeWet(false);
+  showToast("Pure acrylic set — ready for Top Coat!");
+  setTimeout(hideToast, 1700);
+}
+
 function onNextClick() {
   if (isBusy()) return;
   const nailData = app.nailData;
@@ -368,25 +460,6 @@ function onNextClick() {
     return;
   }
 
-  if (step === "primer") {
-    if (nailData.metrics.primer < 0.85) return;
-    nailData.phases.primer.done = true;
-    nailData.metrics.primer = 1;
-    layers.primerCtx.clearRect(0, 0, app.viewW, app.viewH);
-    app.layerHas.primer = false;
-
-    app.undoStack = [];
-    goToStep("file");
-    app.activeTool = "file";
-    app.fileGlint.played = false;
-    app.ptr.down = false;
-    app.ptr.visible = false;
-    recalcFile();
-    resetIdle(300);
-    buildDock();
-    return;
-  }
-
   if (step === "file") {
     if (nailData.metrics.file < 0.93) return;
     for (let i = 0; i < EDGE_POINTS; i++) nailData.edgeY[i] = 0;
@@ -395,12 +468,85 @@ function onNextClick() {
     buildMasks();
 
     app.undoStack = [];
+    app.ptr.down = false;
+    app.ptr.visible = false;
+    markRenderDirty();
+
+    if (isAcrylicMode()) {
+      layers.primerCtx.clearRect(0, 0, app.viewW, app.viewH);
+      app.layerHas.primer = false;
+      nailData.metrics.primer = 0;
+      goToStep("primer");
+      app.activeTool = "primer";
+      resetIdle(300);
+      buildDock();
+      analyzePrimer();
+    } else {
+      layers.buffCtx.clearRect(0, 0, app.viewW, app.viewH);
+      nailData.metrics.buff = 0;
+      goToStep("buff");
+      app.activeTool = "buffer";
+      resetIdle(300);
+      buildDock();
+      analyzeBuff();
+    }
+    return;
+  }
+
+  if (step === "primer") {
+    if (nailData.metrics.primer < 0.85) return;
+    nailData.phases.primer.done = true;
+    nailData.metrics.primer = 1;
+    layers.primerCtx.clearRect(0, 0, app.viewW, app.viewH);
+    app.layerHas.primer = false;
+
+    layers.acrylicCtx.clearRect(0, 0, app.viewW, app.viewH);
+    app.layerHas.acrylic = false;
+    nailData.metrics.acrylic = 0;
+    nailData.metrics.acrylicFlooded = false;
+    nailData.acrylicPowder = app.activePowder.id;
+    resetAcrylicRuntime();
+
+    app.undoStack = [];
+    app.outlineAlpha = 0;
+    goToStep("acrylic");
+    app.activeTool = "kolinsky";
+    app.ptr.down = false;
+    app.ptr.visible = false;
+    markRenderDirty();
+    resetIdle(300);
+    buildDock();
+    analyzeAcrylic(false);
+    return;
+  }
+
+  if (step === "acrylic") {
+    if (nailData.metrics.acrylic < 0.90 || nailData.metrics.acrylicFlooded) return;
+    commitLiveBead();
+    app.acrylic.beadSize = 0;
+    app.acrylic.holdingPowder = false;
+    app.ptr.down = false;
+    app.ptr.visible = false;
+    app.acrylic.setAnim = { active: true, start: performance.now() };
+    showToast("Setting acrylic overlay...");
+    updateUI();
+    return;
+  }
+
+  if (step === "refine") {
+    if (nailData.metrics.refine < 0.93) return;
+    for (let i = 0; i < EDGE_POINTS; i++) nailData.refineEdge[i] = 0;
+    nailData.metrics.refine = 1;
+    nailData.phases.prep.refineDone = true;
+
+    app.undoStack = [];
     layers.buffCtx.clearRect(0, 0, app.viewW, app.viewH);
     nailData.metrics.buff = 0;
     goToStep("buff");
     app.activeTool = "buffer";
     app.ptr.down = false;
     app.ptr.visible = false;
+    markRenderDirty();
     resetIdle(300);
     buildDock();
     analyzeBuff();
@@ -433,6 +579,7 @@ function onNextClick() {
     app.undoStack = [];
     app.ptr.down = false;
     app.ptr.visible = false;
+    markRenderDirty();
     showToast("Salon manicure complete!");
     setTimeout(hideToast, 1800);
     buildDock();
@@ -487,6 +634,8 @@ function completeCuticles() {
   hideToast();
 
   app.undoStack = [];
+  markRenderDirty();
+
   if (isAcrylicMode()) {
     layers.glueCtx.clearRect(0, 0, app.viewW, app.viewH);
     app.layerHas.glue = false;
@@ -516,18 +665,46 @@ function completeFlashCure() {
   nailData.phases.tip.done = true;
   layers.glueCtx.clearRect(0, 0, app.viewW, app.viewH);
   app.layerHas.glue = false;
-  layers.primerCtx.clearRect(0, 0, app.viewW, app.viewH);
-  app.layerHas.primer = false;
-  nailData.metrics.primer = 0;
   hideToast();
 
   app.undoStack = [];
-  goToStep("primer");
-  app.activeTool = "primer";
+  goToStep("file");
+  app.activeTool = "file";
+  app.fileGlint.played = false;
+  markRenderDirty();
   buildMasks();
+  recalcFile();
   resetIdle(300);
   buildDock();
-  analyzePrimer();
+}
+
+function completeAcrylicSet() {
+  const nailData = app.nailData;
+  app.acrylic.setAnim.active = false;
+  app.acrylic.liveBead = null;
+  app.acrylic.beadSize = 0;
+  app.acrylic.monomerLevel = 0;
+
+  nailData.phases.acrylic = {
+    done: true,
+    powderId: nailData.acrylicPowder || app.activePowder.id
+  };
+  nailData.metrics.acrylic = 1;
+  nailData.metrics.acrylicFlooded = false;
+  hideToast();
+
+  // Measure actual sculpted bead overhangs along sidewalls & free edge for File 2 (Refine)
+  buildRefineEdgeFromAcrylic();
+
+  app.undoStack = [];
+  app.outlineAlpha = 0;
+  goToStep("refine");
+  app.activeTool = "file";
+  app.fileGlint.played = false;
+  markRenderDirty();
+  recalcRefine();
+  resetIdle(300);
+  buildDock();
 }
 
 function completeBuff() {
@@ -540,8 +717,10 @@ function completeBuff() {
 
   app.undoStack = [];
   app.layerHas.wet = false;
+  app.topFloodPending = false;
   nailData.metrics.coverage = 0;
   nailData.metrics.flooded = false;
+  markRenderDirty();
 
   if (isAcrylicMode()) {
     goToStep("coat1");
@@ -615,6 +794,7 @@ function completeUVCure() {
     app.layerHas.wet = false;
     app.layerHas.shiny = false;
     app.layerHas.matte = false;
+    app.topFloodPending = false;
   } else {
     const curedCtx = layers.curedCtx;
     curedCtx.save();
@@ -642,6 +822,7 @@ function completeUVCure() {
   nailData.metrics.coverage = 0;
   nailData.metrics.flooded = false;
   app.outlineAlpha = 0;
+  markRenderDirty();
 
   if (step === "base") {
     nailData.phases.base.done = true;
@@ -660,6 +841,7 @@ function completeUVCure() {
     layers.matteCtx.clearRect(0, 0, w, h);
     app.layerHas.shiny = false;
     app.layerHas.matte = false;
+    app.topFloodPending = false;
   } else {
     goToStep("oil");
     app.activeTool = "oil_dropper";
@@ -693,6 +875,7 @@ function resizeCanvas() {
   const prevCuredMatte = app.viewW > 0 ? cloneCanvas(layers.curedMatteCanvas) : null;
   const prevGlue       = app.viewW > 0 ? cloneCanvas(layers.glueCanvas) : null;
   const prevPrimer     = app.viewW > 0 ? cloneCanvas(layers.primerCanvas) : null;
+  const prevAcrylic    = app.viewW > 0 ? cloneCanvas(layers.acrylicCanvas) : null;
   const prevBuff       = app.viewW > 0 ? cloneCanvas(layers.buffCanvas) : null;
   const prevOil        = app.viewW > 0 ? cloneCanvas(layers.oilCanvas) : null;
 
@@ -713,6 +896,7 @@ function resizeCanvas() {
     layers.curedMatteCanvas,
     layers.glueCanvas,
     layers.primerCanvas,
+    layers.acrylicCanvas,
     layers.buffCanvas,
     layers.oilCanvas,
     layers.tempCanvas,
@@ -733,6 +917,7 @@ function resizeCanvas() {
     layers.curedMatteCtx,
     layers.glueCtx,
     layers.primerCtx,
+    layers.acrylicCtx,
     layers.buffCtx,
     layers.oilCtx,
     layers.tempCtx,
@@ -751,6 +936,7 @@ function resizeCanvas() {
     [layers.curedMatteCtx, prevCuredMatte],
     [layers.glueCtx, prevGlue],
     [layers.primerCtx, prevPrimer],
+    [layers.acrylicCtx, prevAcrylic],
     [layers.buffCtx, prevBuff],
     [layers.oilCtx, prevOil]
   ];
@@ -768,6 +954,7 @@ function resizeCanvas() {
   if (!app.nailData.tip.snapped) {
     app.nailData.tip.offsetY = getInitialTipOffsetY();
   }
+  markRenderDirty();
   buildMasks();
   updateUI();
 }
@@ -785,8 +972,10 @@ function bootStudio() {
     hooks.triggerReset = triggerReset;
     hooks.completeCuticles = completeCuticles;
     hooks.completeFlashCure = completeFlashCure;
+    hooks.completeAcrylicSet = completeAcrylicSet;
     hooks.completeBuff = completeBuff;
     hooks.completeUVCure = completeUVCure;
+    hooks.skipToTopCoat = skipToTopCoat;
     hooks.clearAllForReset = clearAllForReset;
     hooks.setMode = setMode;
     hooks.setLength = setLength;
