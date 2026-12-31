@@ -1,5 +1,5 @@
 /* =========================================================================
-   STATE, CONSTANTS, OFFSCREEN BUFFERS & SHARED HELPERS (v1.1a5)
+   STATE, CONSTANTS, OFFSCREEN BUFFERS & SHARED HELPERS (v1.1b)
    ========================================================================= */
 
 export const POLISHES = [
@@ -9,6 +9,41 @@ export const POLISHES = [
   { id: "matcha",   name: "Matcha Latte",   hex: "#95a87a", rgb: [149, 168, 122] },
   { id: "vanilla",  name: "French Vanilla", hex: "#f4ead7", rgb: [244, 234, 215] },
   { id: "plum",     name: "Velvet Plum",    hex: "#5b2349", rgb: [91, 35, 73] }
+];
+
+export const ACRYLIC_POWDERS = [
+  {
+    id: "clear",
+    name: "Clear Glass",
+    hex: "#e9f2f7",
+    powderHex: "#f4f8fa",
+    rgb: [238, 246, 250],
+    opacity: 0.44
+  },
+  {
+    id: "cover_pink",
+    name: "Cover Pink",
+    hex: "#f1c2cc",
+    powderHex: "#f5d3da",
+    rgb: [241, 194, 204],
+    opacity: 0.80
+  },
+  {
+    id: "soft_nude",
+    name: "Soft Nude",
+    hex: "#e2bfaa",
+    powderHex: "#ebd0bf",
+    rgb: [226, 191, 170],
+    opacity: 0.90
+  },
+  {
+    id: "milky_white",
+    name: "Milky White",
+    hex: "#f6f1e9",
+    powderHex: "#faf7f2",
+    rgb: [246, 241, 233],
+    opacity: 0.86
+  }
 ];
 
 export const BASE_COAT = {
@@ -39,12 +74,12 @@ export const SHAPES_BY_MODE = {
 
 export const STEPS_BY_MODE = {
   natural: ["cuticles", "file", "buff", "base", "coat1", "coat2", "top", "oil", "complete"],
-  acrylic: ["cuticles", "tip", "primer", "file", "buff", "coat1", "coat2", "top", "oil", "complete"]
+  acrylic: ["cuticles", "tip", "file", "primer", "acrylic", "refine", "buff", "coat1", "coat2", "top", "oil", "complete"]
 };
 
 export const STEP_LABELS_BY_MODE = {
   natural: ["Cuticles", "File", "Buff", "Base", "Coat 1", "Coat 2", "Top", "Oil"],
-  acrylic: ["Cuticles", "Tip & Glue", "Primer", "File", "Buff", "Coat 1", "Coat 2", "Top", "Oil"]
+  acrylic: ["Cuticles", "Tip & Glue", "Shape", "Primer", "Acrylic", "Refine", "Buff", "Coat 1", "Coat 2", "Top", "Oil"]
 };
 
 /* Kept for compatibility with any module referencing default natural arrays */
@@ -57,14 +92,17 @@ export const ANALYZE_W    = 128;
 export const ANALYZE_H    = 168;
 export const MAX_UNDO     = 15;
 
-export const CUTICLE_ANIM_MS = 520;
-export const FLASH_CURE_MS   = 520;
-export const BUFF_ANIM_MS    = 650;
-export const UV_CURE_MS      = 750;
-export const GLINT_MS        = 780;
-export const RESET_ANIM_MS   = 520;
-export const ANALYZE_MS      = 600;
-export const UI_THROTTLE_MS  = 65;
+export const CUTICLE_ANIM_MS  = 520;
+export const FLASH_CURE_MS    = 520;
+export const ACRYLIC_SET_MS   = 720;
+export const POT_DIP_MS       = 260;
+export const BEAD_HOLD_MAX_MS = 900;
+export const BUFF_ANIM_MS     = 650;
+export const UV_CURE_MS       = 750;
+export const GLINT_MS         = 780;
+export const RESET_ANIM_MS    = 520;
+export const ANALYZE_MS       = 600;
+export const UI_THROTTLE_MS   = 65;
 
 /* =========================================================================
    NAIL DATA FACTORIES
@@ -101,17 +139,39 @@ export function createAcrylicTipEdge() {
   return arr;
 }
 
+/* Baseline subtle rough rim for File 2 (Refine), boosted wherever sculpted acrylic bulges past edges */
+export function createRefineEdge() {
+  const arr = [];
+  for (let i = 0; i < EDGE_POINTS; i++) {
+    const t = i / (EDGE_POINTS - 1);
+    const wave = 0.22 + 0.12 * Math.sin(t * Math.PI * 5.5 + 0.4) + 0.08 * Math.cos(t * Math.PI * 8.2);
+    arr.push(Math.max(0.12, Math.min(0.45, wave)));
+  }
+  return arr;
+}
+
+export function getPowderById(id) {
+  for (let i = 0; i < ACRYLIC_POWDERS.length; i++) {
+    if (ACRYLIC_POWDERS[i].id === id) return ACRYLIC_POWDERS[i];
+  }
+  return ACRYLIC_POWDERS[1];
+}
+
 export function createFreshNailData(mode = "natural", length = "medium") {
   const isAcrylic = mode === "acrylic";
   const rawEdge = isAcrylic ? createAcrylicTipEdge() : createOvergrownEdge();
+  const refineBase = createRefineEdge();
   return {
     mode: isAcrylic ? "acrylic" : "natural",
     length: LENGTHS[length] ? length : "medium",
     shape: isAcrylic ? "coffin" : "squoval",
+    acrylicPowder: "cover_pink",
     stepIndex: 0,
     cuticleSegs: createCuticleBaseline(),
     rawEdgeY: rawEdge.slice(),
     edgeY: rawEdge.slice(),
+    refineRawEdge: refineBase.slice(),
+    refineEdge: refineBase.slice(),
     tip: {
       offsetX: 0,
       offsetY: 110,
@@ -119,12 +179,13 @@ export function createFreshNailData(mode = "natural", length = "medium") {
     },
     oilBeads: [],
     phases: {
-      prep: { cuticlesDone: false, fileDone: false, buffDone: false },
+      prep: { cuticlesDone: false, fileDone: false, refineDone: false, buffDone: false },
       tip: { glueDone: false, placed: false, cured: false, done: false },
       primer: { done: false },
+      acrylic: { done: false, powderId: "cover_pink" },
       base: { done: false },
-      coat1: { done: false },
-      coat2: { done: false },
+      coat1: { done: false, skipped: false },
+      coat2: { done: false, skipped: false },
       top: { done: false, finish: null },
       oil: { done: false }
     },
@@ -133,6 +194,9 @@ export function createFreshNailData(mode = "natural", length = "medium") {
       glue: 0,
       primer: 0,
       file: 0,
+      acrylic: 0,
+      acrylicFlooded: false,
+      refine: 0,
       buff: 0,
       coverage: 0,
       flooded: false,
@@ -176,6 +240,7 @@ export const layers = {
   curedMatteCanvas: null, curedMatteCtx: null,
   glueCanvas: null,       glueCtx: null,
   primerCanvas: null,     primerCtx: null,
+  acrylicCanvas: null,    acrylicCtx: null,
   buffCanvas: null,       buffCtx: null,
   oilCanvas: null,        oilCtx: null,
   tempCanvas: null,       tempCtx: null,
@@ -192,6 +257,7 @@ export const app = {
   viewH: 480,
   activeTool: "pusher",
   activePolish: POLISHES[0],
+  activePowder: ACRYLIC_POWDERS[1],
   undoStack: [],
   lastAnalyzeAt: 0,
   lastUiAt: 0,
@@ -208,6 +274,7 @@ export const app = {
   layerHas: {
     glue: false,
     primer: false,
+    acrylic: false,
     wet: false,
     shiny: false,
     matte: false,
@@ -236,6 +303,24 @@ export const app = {
     padY: 70,
     padW: 240,
     padH: 270
+  },
+
+  /* Bottom-corner tactile monomer dappen dish & acrylic powder jar */
+  pots: {
+    monomer: { x: 52, y: 410, r: 30 },
+    powder:  { x: 308, y: 410, r: 32 }
+  },
+
+  /* Live Kolinsky brush + bead sculpting runtime */
+  acrylic: {
+    monomerLevel: 0,
+    beadSize: 0,
+    beadPowderId: "cover_pink",
+    holdingPowder: false,
+    powderHoldStart: 0,
+    potAnim: { active: false, pot: null, start: 0 },
+    liveBead: null,
+    setAnim: { active: false, start: 0 }
   },
 
   ptr: {
@@ -268,6 +353,12 @@ export const app = {
     primerX: 180,
     primerY: 180,
     hasPrimer: false,
+    acrylicX: 180,
+    acrylicY: 210,
+    hasAcrylic: false,
+    acrylicFloodX: 180,
+    acrylicFloodY: 118,
+    hasAcrylicFlood: false,
     buffX: 180,
     buffY: 190,
     hasBuff: false,
@@ -310,8 +401,10 @@ export const hooks = {
   triggerReset: () => {},
   completeCuticles: () => {},
   completeFlashCure: () => {},
+  completeAcrylicSet: () => {},
   completeBuff: () => {},
   completeUVCure: () => {},
+  skipToTopCoat: () => {},
   clearAllForReset: () => {},
   setMode: () => {},
   setLength: () => {}
@@ -349,7 +442,7 @@ export function initStudioDOM() {
 
   const names = [
     "cured", "wet", "shiny", "matte", "curedShiny", "curedMatte",
-    "glue", "primer", "buff", "oil", "temp", "fx"
+    "glue", "primer", "acrylic", "buff", "oil", "temp", "fx"
   ];
   for (let i = 0; i < names.length; i++) {
     const c = document.createElement("canvas");
@@ -453,6 +546,7 @@ export function isBrushTool(tool) {
 export function isBusy() {
   return app.cuticleAnim.active ||
          app.flashCure.active ||
+         app.acrylic.setAnim.active ||
          app.buffAnim.active ||
          app.uvCure.active ||
          app.resetAnim.active;
@@ -521,4 +615,18 @@ export function cloneOilBeads(beads) {
     out.push({ x: b.x, y: b.y, r: b.r, maxR: b.maxR, melt: b.melt });
   }
   return out;
+}
+
+export function cloneLiveBead(bead) {
+  if (!bead) return null;
+  return {
+    x: bead.x,
+    y: bead.y,
+    r: bead.r,
+    maxR: bead.maxR,
+    volume: bead.volume,
+    workability: bead.workability,
+    powderId: bead.powderId,
+    placedAt: bead.placedAt
+  };
 }
