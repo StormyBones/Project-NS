@@ -1,5 +1,5 @@
 /* =========================================================================
-   HIGH-CRAFT SALON RENDERING, TOOL SILHOUETTES & 60FPS RENDER LOOP (v1.1a3)
+   HIGH-CRAFT SALON RENDERING, TOOL SILHOUETTES & 60FPS RENDER LOOP (v1.1a4)
    ========================================================================= */
 
 import {
@@ -45,6 +45,11 @@ import {
   spawnDust,
   getToolOffset
 } from "./tools.js";
+
+/* Offscreen cache for static multi-pass layers (finger, nail bed, polish, top coat, oil) */
+let staticCacheCanvas = null;
+let staticCacheCtx = null;
+let lastStaticCacheKey = "";
 
 export function buildMattePattern() {
   try {
@@ -347,8 +352,8 @@ function drawNaturalNail() {
       tempCtx.globalCompositeOperation = "destination-out";
       blitPadBox(tempCtx, layers.primerCanvas);
       tempCtx.globalCompositeOperation = "source-over";
-    } else if (isAcrylicMode() && nailData.phases.primer.done && step !== "buff") {
-      // Keep natural bed dehydrated matte after Primer while plastic tip stays glossy until Buff
+    } else if (isAcrylicMode() && nailData.phases.primer.done) {
+      // Keep natural bed dehydrated matte after Primer (including during Buff) while plastic tip stays glossy until buffed
       tempCtx.globalCompositeOperation = "destination-out";
       tracePrimerZonePath(tempCtx);
       tempCtx.fillStyle = "#ffffff";
@@ -365,7 +370,7 @@ function drawNaturalNail() {
 
     blitPadBox(ctx, layers.tempCanvas);
 
-    // Dehydrated primer veil on the natural bed (live during Primer, subtle persistent matte during File)
+    // Dehydrated primer veil on the natural bed (live during Primer, persistent subtle matte during File & Buff)
     if (isAcrylicMode() && step === "primer" && app.layerHas.primer) {
       tempCtx.save();
       tempCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -382,7 +387,7 @@ function drawNaturalNail() {
       tempCtx.restore();
 
       blitPadBox(ctx, layers.tempCanvas);
-    } else if (isAcrylicMode() && nailData.phases.primer.done && step === "file") {
+    } else if (isAcrylicMode() && nailData.phases.primer.done && (step === "file" || step === "buff")) {
       ctx.save();
       tracePrimerZonePath(ctx);
       ctx.fillStyle = "rgba(246, 240, 244, 0.24)";
@@ -2406,21 +2411,87 @@ function drawResetPad(now) {
   }
 }
 
+/* Rebuilds the offscreen static layer cache only when geometry, step, or painted layers change */
+function renderStaticLayers(now, step, includePolishAndOil) {
+  const mainCanvas = dom.canvas;
+  if (!staticCacheCanvas) {
+    staticCacheCanvas = document.createElement("canvas");
+    staticCacheCtx = staticCacheCanvas.getContext("2d");
+  }
+  if (staticCacheCanvas.width !== mainCanvas.width || staticCacheCanvas.height !== mainCanvas.height) {
+    staticCacheCanvas.width = mainCanvas.width;
+    staticCacheCanvas.height = mainCanvas.height;
+    lastStaticCacheKey = "";
+  }
+
+  const nailData = app.nailData;
+  const p = nailData.phases;
+  const h = app.layerHas;
+  const key = app.renderVer + "|" +
+              app.viewW + "x" + app.viewH + "x" + app.dpr + "|" +
+              nailData.mode + "|" + nailData.length + "|" + nailData.shape + "|" +
+              nailData.stepIndex + "|" + (includePolishAndOil ? 1 : 0) + "|" +
+              (app.activeTool === "clean" ? 1 : 0) + "|" +
+              (p.prep.buffDone ? 1 : 0) + (p.primer.done ? 1 : 0) +
+              (p.base.done ? 1 : 0) + (p.coat1.done ? 1 : 0) +
+              (p.top.done ? 1 : 0) + (p.oil.done ? 1 : 0) + "|" +
+              (h.primer ? 1 : 0) + (h.wet ? 1 : 0) + (h.shiny ? 1 : 0) +
+              (h.matte ? 1 : 0) + (h.curedShiny ? 1 : 0) +
+              (h.curedMatte ? 1 : 0) + (h.oil ? 1 : 0) + "|" +
+              nailData.oilBeads.length;
+
+  if (key !== lastStaticCacheKey) {
+    lastStaticCacheKey = key;
+    const prevCtx = dom.ctx;
+    staticCacheCtx.setTransform(app.dpr, 0, 0, app.dpr, 0, 0);
+    staticCacheCtx.clearRect(0, 0, app.viewW, app.viewH);
+    dom.ctx = staticCacheCtx;
+    try {
+      drawFingerAndAnatomy();
+      drawNaturalNail();
+      if (includePolishAndOil) {
+        drawPolishLayers(now);
+        drawCuticleOil();
+      }
+    } finally {
+      dom.ctx = prevCtx;
+    }
+  }
+
+  dom.ctx.drawImage(staticCacheCanvas, 0, 0, app.viewW, app.viewH);
+}
+
 export function renderFrame(now) {
   try {
     const ctx = dom.ctx;
+    const step = getStep();
+    const isPrepStep = (step === "cuticles" || step === "tip" || step === "primer" || step === "file" || step === "buff");
+    const bypassCache = app.uvCure.active || (step === "complete" && app.layerHas.curedShiny);
+
     ctx.setTransform(app.dpr, 0, 0, app.dpr, 0, 0);
     ctx.clearRect(0, 0, app.viewW, app.viewH);
 
-    drawFingerAndAnatomy();
-    drawNaturalNail();
-    drawGlueAndTipStep(now);
-    drawPrimerGuide();
-    drawOvergrownCuticle(now);
-    drawFilingGuide(now);
-    drawBuffDustBreeze(now);
-    drawPolishLayers(now);
-    drawCuticleOil();
+    if (bypassCache) {
+      drawFingerAndAnatomy();
+      drawNaturalNail();
+      drawGlueAndTipStep(now);
+      drawPrimerGuide();
+      drawOvergrownCuticle(now);
+      drawFilingGuide(now);
+      drawBuffDustBreeze(now);
+      drawPolishLayers(now);
+      drawCuticleOil();
+    } else if (isPrepStep) {
+      renderStaticLayers(now, step, false);
+      drawGlueAndTipStep(now);
+      drawPrimerGuide();
+      drawOvergrownCuticle(now);
+      drawFilingGuide(now);
+      drawBuffDustBreeze(now);
+    } else {
+      renderStaticLayers(now, step, true);
+    }
+
     drawSmartCleanupOutline(now);
     drawParticles();
     drawAutoIdleGuidance(now);
