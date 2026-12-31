@@ -1,5 +1,5 @@
 /* =========================================================================
-   TACTILE TOOL PHYSICS, PARTICLES & POINTER HANDLING (v1.1a)
+   TACTILE TOOL PHYSICS, PARTICLES & POINTER HANDLING (v1.1a3)
    ========================================================================= */
 
 import {
@@ -12,6 +12,7 @@ import {
   app,
   hooks,
   getStep,
+  isAcrylicMode,
   isPolishStep,
   isBrushTool,
   isBusy,
@@ -24,6 +25,7 @@ import {
   getInitialTipOffsetY,
   getTipWellMetrics,
   getLiveTipPoint,
+  getFilePointExcess,
   traceFingerPath,
   traceNaturalPlatePath,
   tracePrimerZonePath,
@@ -260,29 +262,86 @@ function applyPrimer(x0, y0, x1, y1) {
   }
 }
 
+/* Tangent angle of the nearest live acrylic perimeter edge so the emery board hugs sidewalls & corners */
+function getFileEdgeAngle(x, y) {
+  const geom = app.geom;
+  let bestI = -1;
+  let bestDist = Infinity;
+
+  for (let i = 0; i < EDGE_POINTS; i++) {
+    const pt = getLiveTipPoint(i / (EDGE_POINTS - 1));
+    const d = Math.hypot(x - pt.x, y - pt.y);
+    if (d < bestDist) {
+      bestDist = d;
+      bestI = i;
+    }
+  }
+
+  if (bestI < 0 || bestDist > geom.nailW * 0.78) return 0;
+
+  const iPrev = Math.max(0, bestI - 2);
+  const iNext = Math.min(EDGE_POINTS - 1, bestI + 2);
+  const p0 = getLiveTipPoint(iPrev / (EDGE_POINTS - 1));
+  const p1 = getLiveTipPoint(iNext / (EDGE_POINTS - 1));
+  const ang = Math.atan2(p1.y - p0.y, p1.x - p0.x);
+  return Math.max(-1.38, Math.min(1.38, ang));
+}
+
 function applyFiling(x, y, dx, dy) {
   const speed = Math.hypot(dx, dy);
   if (speed < 0.6) return;
   const geom = app.geom;
   const nailData = app.nailData;
+  const acrylic = isAcrylicMode();
+  const hitRadius = acrylic ? (geom.nailW * 0.27) : (geom.nailW * 0.24);
+  const cappedSpeed = Math.min(speed, 26);
   let changed = false;
 
   for (let i = 0; i < EDGE_POINTS; i++) {
     if (nailData.edgeY[i] <= 0.001) continue;
-    const t = i / (EDGE_POINTS - 1);
-    const pt = getLiveTipPoint(t);
-    const dist = Math.hypot(x - pt.x, y - pt.y);
-    if (dist < geom.nailW * 0.24) {
-      const falloff = 1 - dist / (geom.nailW * 0.24);
-      const shave = Math.min(nailData.edgeY[i], (0.010 + speed * 0.0022) * falloff);
-      nailData.edgeY[i] = Math.max(0, nailData.edgeY[i] - shave);
-      changed = true;
+
+    if (acrylic) {
+      const excess = getFilePointExcess(i);
+      if (excess < 0.5) continue;
+
+      const t = i / (EDGE_POINTS - 1);
+      const pt = getLiveTipPoint(t);
+      const dist = Math.hypot(x - pt.x, y - pt.y);
+
+      if (dist < hitRadius) {
+        const w = Math.cos((dist / hitRadius) * Math.PI * 0.5);
+        const falloff = w * w;
+        const span = excess / nailData.edgeY[i];
+        const pxShave = (1.8 + cappedSpeed * 0.36) * falloff;
+        const shave = Math.min(nailData.edgeY[i], pxShave / Math.max(4, span));
+        let nextVal = Math.max(0, nailData.edgeY[i] - shave);
+        if (nextVal * span < 0.75) nextVal = 0;
+        nailData.edgeY[i] = nextVal;
+        changed = true;
+      }
+    } else {
+      const t = i / (EDGE_POINTS - 1);
+      const pt = getLiveTipPoint(t);
+      const dist = Math.hypot(x - pt.x, y - pt.y);
+      if (dist < hitRadius) {
+        const falloff = 1 - dist / hitRadius;
+        const shave = Math.min(nailData.edgeY[i], (0.010 + speed * 0.0022) * falloff);
+        nailData.edgeY[i] = Math.max(0, nailData.edgeY[i] - shave);
+        changed = true;
+      }
     }
   }
 
   if (changed) {
     if (Math.random() < 0.48) {
-      spawnDust(x, y + 3, dx * 0.12 + (Math.random() - 0.5) * 1.2, 0.5 + Math.random() * 1.1, 1.3 + Math.random() * 1.6, "cream");
+      spawnDust(
+        x,
+        y + 3,
+        dx * 0.14 + (Math.random() - 0.5) * 1.4,
+        dy * 0.08 + 0.45 + Math.random() * 1.0,
+        1.3 + Math.random() * 1.6,
+        "cream"
+      );
     }
     if (Math.random() < 0.30) {
       spawnGrit(x + (Math.random() - 0.5) * 14, y + (Math.random() - 0.5) * 6);
@@ -328,451 +387,3 @@ function applyBuff(x0, y0, x1, y1) {
         dy * 0.09 + (Math.random() - 0.5) * 0.9,
         1.1 + Math.random() * 1.5,
         "lilac"
-      );
-    }
-  }
-
-  const now = performance.now();
-  if (now - app.lastAnalyzeAt >= ANALYZE_MS) {
-    app.lastAnalyzeAt = now;
-    analyzeBuff();
-  }
-}
-
-/* Cuticle Oil Beat 1 — Clamp oil drop naturally onto cuticle arch / sidewall skin */
-function clampToCuticleBorder(x, y) {
-  const geom = app.geom;
-  const cx = geom.nailCX;
-  const hw = geom.nailW * 0.5;
-  const topY = geom.nailTopY;
-  const archH = geom.nailW * 0.22;
-  const maxSideY = topY + geom.bedLen * 0.78;
-
-  const maxFingerHW = geom.fingerW * 0.46;
-  let px = Math.max(cx - maxFingerHW, Math.min(cx + maxFingerHW, x));
-  let py = Math.max(topY - geom.nailW * 0.26, Math.min(maxSideY, y));
-
-  const relX = px - cx;
-  if (Math.abs(relX) < hw + 5) {
-    const t = Math.max(0, Math.min(1, (px - (cx - hw)) / geom.nailW));
-    const archY = topY + archH * (1 - Math.sin(t * Math.PI));
-    if (py >= archY - 4) {
-      const distTop = Math.abs(py - (archY - 7));
-      const distSide = (hw + 7) - Math.abs(relX);
-      if (distTop <= distSide) {
-        py = archY - 7;
-      } else {
-        px = cx + (relX < 0 ? -(hw + 7) : (hw + 7));
-      }
-    }
-  }
-  return { x: px, y: py };
-}
-
-function paintOilSheen(x0, y0, x1, y1, radius, alpha) {
-  const oilCtx = layers.oilCtx;
-  const dx = x1 - x0;
-  const dy = y1 - y0;
-  const dist = Math.hypot(dx, dy);
-  const steps = Math.max(1, Math.ceil(dist / 3.0));
-
-  oilCtx.save();
-  oilCtx.setTransform(app.dpr, 0, 0, app.dpr, 0, 0);
-  traceFingerPath(oilCtx);
-  oilCtx.clip();
-
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    const px = x0 + dx * t;
-    const py = y0 + dy * t;
-    const radGrad = oilCtx.createRadialGradient(px, py, radius * 0.15, px, py, radius);
-    radGrad.addColorStop(0.0, "rgba(255, 255, 255, " + alpha.toFixed(2) + ")");
-    radGrad.addColorStop(0.6, "rgba(255, 255, 255, " + (alpha * 0.55).toFixed(2) + ")");
-    radGrad.addColorStop(1.0, "rgba(255, 255, 255, 0)");
-    oilCtx.fillStyle = radGrad;
-    oilCtx.beginPath();
-    oilCtx.arc(px, py, radius, 0, Math.PI * 2);
-    oilCtx.fill();
-  }
-
-  // Strictly punch out the nail interior so cuticle oil NEVER touches Matte or Shiny top coat
-  oilCtx.globalCompositeOperation = "destination-out";
-  traceNailPath(oilCtx, "target");
-  oilCtx.fillStyle = "#ffffff";
-  oilCtx.fill();
-  oilCtx.globalCompositeOperation = "source-over";
-  oilCtx.restore();
-
-  app.layerHas.oil = true;
-}
-
-function applyOilDrop(x, y) {
-  const geom = app.geom;
-  const nailData = app.nailData;
-  const pt = clampToCuticleBorder(x, y);
-  const minSpacing = Math.max(13, geom.nailW * 0.12);
-
-  for (let i = 0; i < nailData.oilBeads.length; i++) {
-    const b = nailData.oilBeads[i];
-    if (b.melt < 0.85 && Math.hypot(b.x - pt.x, b.y - pt.y) < minSpacing) {
-      return;
-    }
-  }
-  if (nailData.oilBeads.length >= 16) return;
-
-  const r = 4.8 + Math.random() * 2.2;
-  nailData.oilBeads.push({ x: pt.x, y: pt.y, r, maxR: r, melt: 0 });
-  paintOilSheen(pt.x, pt.y, pt.x, pt.y, r * 1.45, 0.24);
-  spawnOilSparkle(pt.x, pt.y - 2);
-
-  if (nailData.oilBeads.length === 4) {
-    showToast("Tap Massage to rub oil in");
-    setTimeout(hideToast, 1800);
-  }
-  analyzeOil();
-}
-
-function applyOilMassage(x0, y0, x1, y1) {
-  const geom = app.geom;
-  const nailData = app.nailData;
-  const dx = x1 - x0;
-  const dy = y1 - y0;
-  const dist = Math.hypot(dx, dy);
-  const hitRadius = geom.nailW * 0.24;
-  let meltedAny = false;
-
-  for (let i = 0; i < nailData.oilBeads.length; i++) {
-    const b = nailData.oilBeads[i];
-    if (b.melt >= 1) continue;
-    const d = Math.hypot(x1 - b.x, y1 - b.y);
-    if (d < hitRadius) {
-      const factor = (1 - d / hitRadius) * (0.14 + Math.min(0.28, dist * 0.025));
-      b.melt = Math.min(1, b.melt + factor);
-      meltedAny = true;
-      paintOilSheen(b.x, b.y, x1, y1, geom.nailW * 0.145, 0.32);
-    }
-  }
-
-  if (nailData.oilBeads.length > 0 || nailData.metrics.oil > 0.02) {
-    paintOilSheen(x0, y0, x1, y1, geom.nailW * 0.14, meltedAny ? 0.34 : 0.22);
-    if (dist > 1.2 && Math.random() < 0.36) {
-      spawnOilSparkle(x1 + (Math.random() - 0.5) * 14, y1 + (Math.random() - 0.5) * 14);
-    }
-  }
-
-  const now = performance.now();
-  if (now - app.lastAnalyzeAt >= ANALYZE_MS) {
-    app.lastAnalyzeAt = now;
-    analyzeOil();
-  }
-}
-
-function stampPaddleStroke(targetCtx, x0, y0, x1, y1, fillStyle, compositeOp) {
-  const geom = app.geom;
-  const ptr = app.ptr;
-  const dx = x1 - x0;
-  const dy = y1 - y0;
-  const dist = Math.hypot(dx, dy);
-  const splay = Math.max(0, Math.min(1, ptr.splay));
-  const halfW = geom.nailW * (0.18 + splay * 0.035);
-  const stampLen = geom.nailW * 0.20;
-  const topH = stampLen * 0.48;
-  const botH = stampLen * 0.52;
-  const steps = Math.max(1, Math.ceil(dist / 2.2));
-  const rot = ptr.angle * 0.30;
-
-  targetCtx.save();
-  targetCtx.setTransform(app.dpr, 0, 0, app.dpr, 0, 0);
-  tracePaintableRegion(targetCtx);
-  targetCtx.clip();
-  targetCtx.globalCompositeOperation = compositeOp || "source-over";
-  targetCtx.fillStyle = fillStyle;
-
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    const px = x0 + dx * t;
-    const py = y0 + dy * t;
-    targetCtx.save();
-    targetCtx.translate(px, py);
-    targetCtx.rotate(rot);
-    targetCtx.beginPath();
-    targetCtx.moveTo(-halfW * 0.72, botH * 0.78);
-    targetCtx.quadraticCurveTo(-halfW * 1.02, 0, -halfW * 0.88, -topH * 0.42);
-    targetCtx.quadraticCurveTo(0, -topH * 1.24, halfW * 0.88, -topH * 0.42);
-    targetCtx.quadraticCurveTo(halfW * 1.02, 0, halfW * 0.72, botH * 0.78);
-    targetCtx.quadraticCurveTo(0, botH * 1.06, -halfW * 0.72, botH * 0.78);
-    targetCtx.closePath();
-    targetCtx.fill();
-    targetCtx.restore();
-  }
-  targetCtx.restore();
-}
-
-function applyPolish(x0, y0, x1, y1) {
-  if (app.activeTool === "top_shiny" || app.activeTool === "top_matte") {
-    stampPaddleStroke(layers.wetCtx, x0, y0, x1, y1, "#ffffff", "source-over");
-    app.layerHas.wet = true;
-    if (app.activeTool === "top_shiny") {
-      stampPaddleStroke(layers.shinyCtx, x0, y0, x1, y1, "#ffffff", "source-over");
-      app.layerHas.shiny = true;
-      if (app.layerHas.matte) {
-        stampPaddleStroke(layers.matteCtx, x0, y0, x1, y1, "#ffffff", "destination-out");
-      }
-    } else {
-      stampPaddleStroke(layers.matteCtx, x0, y0, x1, y1, "#ffffff", "source-over");
-      app.layerHas.matte = true;
-      if (app.layerHas.shiny) {
-        stampPaddleStroke(layers.shinyCtx, x0, y0, x1, y1, "#ffffff", "destination-out");
-      }
-    }
-  } else {
-    const fill = (app.activeTool === "base") ? BASE_COAT.rgba : app.activePolish.hex;
-    stampPaddleStroke(layers.wetCtx, x0, y0, x1, y1, fill, "source-over");
-    app.layerHas.wet = true;
-  }
-
-  const now = performance.now();
-  if (now - app.lastAnalyzeAt >= ANALYZE_MS) {
-    app.lastAnalyzeAt = now;
-    analyzeWet(false);
-  }
-}
-
-function eraseChiselStroke(targetCtx, x0, y0, x1, y1, rx, ry, chiselAngle, steps) {
-  const dx = x1 - x0;
-  const dy = y1 - y0;
-  targetCtx.save();
-  targetCtx.setTransform(app.dpr, 0, 0, app.dpr, 0, 0);
-  targetCtx.globalCompositeOperation = "destination-out";
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    const px = x0 + dx * t;
-    const py = y0 + dy * t;
-    targetCtx.beginPath();
-    targetCtx.ellipse(px, py, rx, ry, chiselAngle, 0, Math.PI * 2);
-    targetCtx.fill();
-  }
-  targetCtx.restore();
-}
-
-function applyAcetone(x0, y0, x1, y1) {
-  const geom = app.geom;
-  const dx = x1 - x0;
-  const dy = y1 - y0;
-  const dist = Math.hypot(dx, dy);
-  const rx = Math.max(3.8, geom.nailW * 0.032);
-  const ry = Math.max(2.1, geom.nailW * 0.018);
-  const chiselAngle = -0.62 + app.ptr.angle * 0.25;
-  const steps = Math.max(1, Math.ceil(dist / 1.4));
-
-  if (app.layerHas.wet) {
-    eraseChiselStroke(layers.wetCtx, x0, y0, x1, y1, rx, ry, chiselAngle, steps);
-  }
-
-  if (getStep() === "top") {
-    if (app.layerHas.shiny) eraseChiselStroke(layers.shinyCtx, x0, y0, x1, y1, rx, ry, chiselAngle, steps);
-    if (app.layerHas.matte) eraseChiselStroke(layers.matteCtx, x0, y0, x1, y1, rx, ry, chiselAngle, steps);
-  }
-
-  if (app.acetoneSheen.length > 26) app.acetoneSheen.shift();
-  app.acetoneSheen.push({ x: x1, y: y1, r: rx * 0.95, life: 1.0 });
-
-  const now = performance.now();
-  if (now - app.lastAnalyzeAt >= ANALYZE_MS) {
-    app.lastAnalyzeAt = now;
-    analyzeWet(true);
-  }
-}
-
-/* =========================================================================
-   POINTER EVENTS ("HOLD CAP" VERTICAL OFFSET)
-   ========================================================================= */
-export function getToolOffset() {
-  const nw = app.geom.nailW;
-  const tool = app.activeTool;
-  if (tool === "tip") {
-    return { x: 0, y: 0 };
-  }
-  if (tool === "pusher") {
-    return { x: 0, y: -Math.round(Math.max(95, Math.min(115, nw * 0.88))) };
-  }
-  if (tool === "file") {
-    return { x: 0, y: -Math.round(nw * 0.42) };
-  }
-  if (tool === "buffer") {
-    return { x: 0, y: -Math.round(Math.max(76, Math.min(92, nw * 0.68))) };
-  }
-  if (tool === "glue" || tool === "primer" || tool === "clean" || tool === "oil_dropper") {
-    return { x: 0, y: -Math.round(Math.max(88, Math.min(108, nw * 0.82))) };
-  }
-  if (tool === "oil_massage") {
-    return { x: 0, y: -Math.round(Math.max(65, Math.min(80, nw * 0.58))) };
-  }
-  return {
-    x: 0,
-    y: -Math.round(Math.max(98, Math.min(118, nw * 0.90)))
-  };
-}
-
-function getPoint(e) {
-  const rect = dom.canvas.getBoundingClientRect();
-  return { x: e.clientX - rect.left, y: e.clientY - rect.top };
-}
-
-export function onPointerDown(e) {
-  if (isBusy() || getStep() === "complete") return;
-  const ptr = app.ptr;
-  if (ptr.down && ptr.id !== e.pointerId) return;
-
-  const pt = getPoint(e);
-
-  if (app.activeTool === "tip") {
-    if (!beginTipDrag(pt)) return;
-    ptr.down = true;
-    ptr.visible = false;
-    ptr.id = e.pointerId;
-    ptr.rawX = pt.x;
-    ptr.rawY = pt.y;
-    app.idleAlpha = 0;
-    try { dom.canvas.setPointerCapture(e.pointerId); } catch (err) {}
-    hooks.pushUndo();
-    return;
-  }
-
-  const off = getToolOffset();
-
-  ptr.down = true;
-  ptr.visible = true;
-  ptr.id = e.pointerId;
-  ptr.rawX = pt.x;
-  ptr.rawY = pt.y;
-  ptr.tipX = pt.x + off.x;
-  ptr.tipY = pt.y + off.y;
-  ptr.lastX = ptr.tipX;
-  ptr.lastY = ptr.tipY;
-  ptr.vx = 0;
-  ptr.vy = 0;
-  ptr.angle = 0;
-  ptr.splay = isBrushTool(app.activeTool) ? 0.20 : 0;
-  ptr.bend = 0;
-  app.idleAlpha = 0;
-
-  try { dom.canvas.setPointerCapture(e.pointerId); } catch (err) {}
-  hooks.pushUndo();
-
-  if (app.activeTool === "glue") {
-    glueWasDoneAtStrokeStart = app.nailData.phases.tip.glueDone;
-    applyGlue(ptr.tipX, ptr.tipY, ptr.tipX, ptr.tipY);
-  }
-  else if (app.activeTool === "primer") applyPrimer(ptr.tipX, ptr.tipY, ptr.tipX, ptr.tipY);
-  else if (app.activeTool === "buffer") applyBuff(ptr.tipX, ptr.tipY, ptr.tipX, ptr.tipY);
-  else if (app.activeTool === "clean") applyAcetone(ptr.tipX, ptr.tipY, ptr.tipX, ptr.tipY);
-  else if (app.activeTool === "oil_dropper") applyOilDrop(ptr.tipX, ptr.tipY);
-  else if (app.activeTool === "oil_massage") applyOilMassage(ptr.tipX, ptr.tipY, ptr.tipX, ptr.tipY);
-  else if (isBrushTool(app.activeTool)) applyPolish(ptr.tipX, ptr.tipY, ptr.tipX, ptr.tipY);
-}
-
-export function onPointerMove(e) {
-  const ptr = app.ptr;
-  if (isBusy() || getStep() === "complete") { ptr.visible = false; return; }
-  if (!ptr.down || ptr.id !== e.pointerId) return;
-
-  const pt = getPoint(e);
-
-  if (app.activeTool === "tip") {
-    ptr.rawX = pt.x;
-    ptr.rawY = pt.y;
-    moveTipDrag(pt);
-    return;
-  }
-
-  const off = getToolOffset();
-  const targetX = pt.x + off.x;
-  const targetY = pt.y + off.y;
-  const isPolish = isBrushTool(app.activeTool);
-
-  const nx = isPolish ? (ptr.tipX + (targetX - ptr.tipX) * 0.58) : targetX;
-  const ny = isPolish ? (ptr.tipY + (targetY - ptr.tipY) * 0.58) : targetY;
-  const dx = nx - ptr.tipX;
-  const dy = ny - ptr.tipY;
-  const spd = Math.hypot(dx, dy);
-
-  ptr.rawX = pt.x;
-  ptr.rawY = pt.y;
-  ptr.lastX = ptr.tipX;
-  ptr.lastY = ptr.tipY;
-  ptr.tipX = nx;
-  ptr.tipY = ny;
-  ptr.vx = ptr.vx * 0.6 + dx * 0.4;
-  ptr.vy = ptr.vy * 0.6 + dy * 0.4;
-  ptr.angle = Math.max(-0.45, Math.min(0.45, ptr.angle * 0.72 + dx * 0.016));
-
-  if (isPolish) {
-    const targetBend = Math.max(-5, Math.min(5, -ptr.vx * 0.42));
-    ptr.bend = ptr.bend * 0.72 + targetBend * 0.28;
-    const pullBoost = Math.max(0, dy) * 0.055 + spd * 0.032;
-    const targetSplay = Math.max(0.20, Math.min(1.0, 0.20 + pullBoost));
-    ptr.splay = ptr.splay * 0.74 + targetSplay * 0.26;
-  } else {
-    ptr.bend = 0;
-    ptr.splay = ptr.splay * 0.75 + Math.min(1, spd / 16) * 0.25;
-  }
-
-  if (app.activeTool === "pusher") applyCuticlePush(ptr.tipX, ptr.tipY, dx, dy);
-  else if (app.activeTool === "glue") applyGlue(ptr.lastX, ptr.lastY, ptr.tipX, ptr.tipY);
-  else if (app.activeTool === "primer") applyPrimer(ptr.lastX, ptr.lastY, ptr.tipX, ptr.tipY);
-  else if (app.activeTool === "file") applyFiling(ptr.tipX, ptr.tipY, dx, dy);
-  else if (app.activeTool === "buffer") applyBuff(ptr.lastX, ptr.lastY, ptr.tipX, ptr.tipY);
-  else if (app.activeTool === "clean") applyAcetone(ptr.lastX, ptr.lastY, ptr.tipX, ptr.tipY);
-  else if (app.activeTool === "oil_dropper") applyOilDrop(ptr.tipX, ptr.tipY);
-  else if (app.activeTool === "oil_massage") applyOilMassage(ptr.lastX, ptr.lastY, ptr.tipX, ptr.tipY);
-  else if (isBrushTool(app.activeTool)) applyPolish(ptr.lastX, ptr.lastY, ptr.tipX, ptr.tipY);
-}
-
-export function onPointerUp(e) {
-  const ptr = app.ptr;
-  if (!ptr.down || ptr.id !== e.pointerId) return;
-
-  if (app.activeTool === "tip") {
-    endTipDrag();
-    ptr.down = false;
-    ptr.visible = false;
-    ptr.id = null;
-    resetIdle(750);
-    return;
-  }
-
-  if (isBrushTool(app.activeTool)) {
-    const pt = getPoint(e);
-    const off = getToolOffset();
-    const liftX = pt.x + off.x;
-    const liftY = pt.y + off.y;
-    if (Math.hypot(liftX - ptr.tipX, liftY - ptr.tipY) > 0.5) {
-      applyPolish(ptr.tipX, ptr.tipY, liftX, liftY);
-    }
-  }
-
-  ptr.down = false;
-  ptr.visible = false;
-  ptr.id = null;
-  ptr.bend = 0;
-  resetIdle(750);
-
-  // Immediate final analysis on lift
-  const step = getStep();
-  if (step === "tip" && app.activeTool === "glue") {
-    analyzeGlue();
-    if (!glueWasDoneAtStrokeStart && app.nailData.phases.tip.glueDone && !app.nailData.phases.tip.placed) {
-      app.activeTool = "tip";
-      hooks.buildDock();
-      hooks.updateUI();
-      showToast("Glue ready — drag the tip onto the seam!");
-      setTimeout(hideToast, 1900);
-    }
-  }
-  else if (step === "primer") analyzePrimer();
-  else if (step === "buff") analyzeBuff();
-  else if (step === "oil") analyzeOil();
-  else if (isPolishStep(step)) analyzeWet(app.activeTool === "clean");
-  else hooks.updateUI();
-}
