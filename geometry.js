@@ -732,9 +732,11 @@ export function analyzeGlue() {
       }
     }
 
-    const prog = total > 0 ? Math.min(1, covered / total) : 0;
+        const prog = total > 0 ? Math.min(1, covered / total) : 0;
     app.nailData.metrics.glue = prog;
-    app.nailData.phases.tip.glueDone = (prog >= 0.78) || app.nailData.phases.tip.placed;
+    if (!app.ptr.down) {
+      app.nailData.phases.tip.glueDone = (prog >= 0.78) || app.nailData.phases.tip.placed;
+    }
 
     if (missN > 8) {
       app.targets.glueX = geom.boxX + ((missX / missN) / ANALYZE_W) * geom.boxW;
