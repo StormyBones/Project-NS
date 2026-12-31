@@ -1,5 +1,5 @@
 /* =========================================================================
-   TACTILE TOOL PHYSICS, PARTICLES & POINTER HANDLING (v1.1a5)
+   TACTILE TOOL PHYSICS, ACRYLIC BEAD SCULPTING & POINTER HANDLING (v1.1b)
    ========================================================================= */
 
 import {
@@ -8,6 +8,8 @@ import {
   EDGE_POINTS,
   ANALYZE_MS,
   UI_THROTTLE_MS,
+  BEAD_HOLD_MAX_MS,
+  getPowderById,
   dom,
   layers,
   app,
@@ -28,21 +30,29 @@ import {
   getTipWellMetrics,
   getLiveTipPoint,
   getFilePointExcess,
+  getRefineTipPoint,
+  getRefinePointExcess,
   traceFingerPath,
   traceNaturalPlatePath,
   tracePrimerZonePath,
   traceNailPath,
   tracePaintableRegion,
+  traceAcrylicSculptRegion,
   recalcCuticles,
   recalcFile,
+  recalcRefine,
   analyzeGlue,
   analyzePrimer,
+  analyzeAcrylic,
   analyzeBuff,
   analyzeOil,
   analyzeWet
 } from "./geometry.js";
 
 let glueWasDoneAtStrokeStart = false;
+let potGestureActive = false;
+let workingLiveBead = false;
+let acrylicCleaningStroke = false;
 
 function throttledUpdateUI() {
   const now = performance.now();
@@ -58,6 +68,20 @@ function mayTouchTopSkin(x, y) {
   if (y > geom.nailTopY + geom.bedLen * 1.04) return false;
   return y < (geom.nailTopY + geom.nailW * 0.34) ||
          Math.abs(x - geom.nailCX) > (geom.nailW * 0.25);
+}
+
+/* True when a point lies on the cuticle fold or upper-sidewall skin (not free-edge overhangs) */
+function isPointInCuticleSkin(x, y) {
+  const geom = app.geom;
+  const hw = geom.nailW * 0.5;
+  const topY = geom.nailTopY;
+  const archH = geom.nailW * 0.22;
+  if (y > topY + geom.bedLen * 0.88) return false;
+  const dx = Math.abs(x - geom.nailCX);
+  if (dx > hw + 2) return true;
+  const t = Math.max(0, Math.min(1, (x - (geom.nailCX - hw)) / geom.nailW));
+  const archY = topY + archH * (1 - Math.sin(t * Math.PI));
+  return y < archY - 1;
 }
 
 /* =========================================================================
@@ -79,7 +103,291 @@ export function spawnOilSparkle(x, y) {
 }
 
 /* =========================================================================
-   TOOL INTERACTIONS
+   ACRYLIC SCULPTING: CORNER POTS, BEAD PICKUP, PAT/PULL & SKIN WIPE
+   ========================================================================= */
+function hitTestPot(pt) {
+  if (getStep() !== "acrylic") return null;
+  const mon = app.pots.monomer;
+  const pow = app.pots.powder;
+  if (Math.hypot(pt.x - mon.x, pt.y - mon.y) <= mon.r + 14) return "monomer";
+  if (Math.hypot(pt.x - pow.x, pt.y - pow.y) <= pow.r + 14) return "powder";
+  return null;
+}
+
+function stampAcrylicDollop(x, y, rx, ry, angle, powder, strength) {
+  const acrylicCtx = layers.acrylicCtx;
+  const rgb = powder.rgb;
+  const isClear = (powder.id === "clear");
+  const coreAlpha = Math.max(0.14, Math.min(0.92, (isClear ? 0.44 : 0.78) * strength));
+  const midAlpha  = coreAlpha * 0.78;
+  const rMax = Math.max(rx, ry);
+
+  acrylicCtx.save();
+  acrylicCtx.setTransform(app.dpr, 0, 0, app.dpr, 0, 0);
+  traceAcrylicSculptRegion(acrylicCtx);
+  acrylicCtx.clip();
+
+  acrylicCtx.translate(x, y);
+  acrylicCtx.rotate(angle);
+  acrylicCtx.scale(rx / Math.max(1, rMax), ry / Math.max(1, rMax));
+
+  const grad = acrylicCtx.createRadialGradient(0, 0, rMax * 0.14, 0, 0, rMax);
+  grad.addColorStop(0.00, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + coreAlpha.toFixed(3) + ")");
+  grad.addColorStop(0.62, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + midAlpha.toFixed(3) + ")");
+  grad.addColorStop(1.00, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0)");
+
+  acrylicCtx.fillStyle = grad;
+  acrylicCtx.beginPath();
+  acrylicCtx.arc(0, 0, rMax, 0, Math.PI * 2);
+  acrylicCtx.fill();
+  acrylicCtx.restore();
+
+  app.layerHas.acrylic = true;
+  markRenderDirty();
+}
+
+/* Settles any remaining live bead smoothly onto the acrylic layer */
+export function commitLiveBead() {
+  const bead = app.acrylic.liveBead;
+  if (!bead) return;
+  if (bead.volume > 0.08) {
+    const powder = getPowderById(bead.powderId);
+    stampAcrylicDollop(
+      bead.x,
+      bead.y,
+      bead.r * 1.06,
+      bead.r * 1.02,
+      0,
+      powder,
+      Math.min(1, 0.55 + bead.volume * 0.45)
+    );
+  }
+  app.acrylic.liveBead = null;
+  markRenderDirty();
+}
+
+/* Called every frame from render.js while user holds the bottom-right powder jar */
+export function updateAcrylicHold(now) {
+  const ac = app.acrylic;
+  if (!ac.holdingPowder) return;
+  const elapsed = Math.max(0, now - ac.powderHoldStart);
+  ac.beadSize = Math.min(1.0, 0.28 + (elapsed / BEAD_HOLD_MAX_MS) * 0.72);
+}
+
+function handlePotPress(potName, now) {
+  const ac = app.acrylic;
+  app.activeTool = "kolinsky";
+
+  if (potName === "monomer") {
+    const hadBead = ac.beadSize > 0.05;
+    ac.monomerLevel = 1.0;
+    ac.beadSize = 0;
+    ac.holdingPowder = false;
+    ac.potAnim = { active: true, pot: "monomer", start: now };
+
+    const mon = app.pots.monomer;
+    for (let i = 0; i < 4; i++) {
+      spawnOilSparkle(mon.x + (Math.random() - 0.5) * 18, mon.y - 6 + (Math.random() - 0.5) * 10);
+    }
+
+    if (hadBead) {
+      showToast("Brush rinsed in monomer");
+      setTimeout(hideToast, 1300);
+    }
+    hooks.buildDock();
+    hooks.updateUI();
+    return;
+  }
+
+  // Powder jar press-and-hold
+  if (ac.monomerLevel < 0.22) {
+    showToast("Dip brush in monomer first");
+    setTimeout(hideToast, 1500);
+    resetIdle(180);
+    return;
+  }
+
+  commitLiveBead();
+  ac.holdingPowder = true;
+  ac.powderHoldStart = now;
+  ac.beadPowderId = app.activePowder.id;
+  ac.beadSize = 0.28;
+  ac.potAnim = { active: true, pot: "powder", start: now };
+
+  const pow = app.pots.powder;
+  for (let i = 0; i < 4; i++) {
+    spawnDust(
+      pow.x + (Math.random() - 0.5) * 18,
+      pow.y - 8,
+      (Math.random() - 0.5) * 0.8,
+      -0.6 - Math.random() * 0.7,
+      1.3 + Math.random() * 1.4,
+      "white"
+    );
+  }
+  hooks.updateUI();
+}
+
+function placeAcrylicBead(x, y) {
+  const geom = app.geom;
+  const ac = app.acrylic;
+
+  if (x < geom.boxX - 16 || x > geom.boxX + geom.boxW + 16 ||
+      y < geom.boxY - 12 || y > geom.boxY + geom.boxH + 12) {
+    showToast("Place bead onto the nail");
+    setTimeout(hideToast, 1400);
+    return false;
+  }
+
+  commitLiveBead();
+  const powder = getPowderById(ac.beadPowderId || app.activePowder.id);
+  const size = Math.max(0.25, Math.min(1.0, ac.beadSize));
+  const maxR = geom.nailW * (0.145 + size * 0.135);
+
+  stampAcrylicDollop(x, y, maxR * 0.96, maxR * 0.94, 0, powder, 0.84);
+
+  ac.liveBead = {
+    x,
+    y,
+    r: maxR,
+    maxR,
+    volume: 0.48 + size * 0.52,
+    workability: 1.0,
+    powderId: powder.id,
+    placedAt: performance.now()
+  };
+
+  ac.beadSize = 0;
+  ac.monomerLevel = Math.max(0.78, ac.monomerLevel);
+  app.nailData.acrylicPowder = powder.id;
+  app.nailData.phases.acrylic.powderId = powder.id;
+  workingLiveBead = true;
+
+  const now = performance.now();
+  if (now - app.lastAnalyzeAt >= ANALYZE_MS) {
+    app.lastAnalyzeAt = now;
+    analyzeAcrylic(false);
+  }
+  return true;
+}
+
+/* Tap near the live bead to pat & press it outward */
+function patLiveBead(x, y) {
+  const bead = app.acrylic.liveBead;
+  if (!bead || bead.volume <= 0.05) return false;
+  const d = Math.hypot(x - bead.x, y - bead.y);
+  if (d > bead.r * 2.25) return false;
+
+  const powder = getPowderById(bead.powderId);
+  const patR = Math.max(app.geom.nailW * 0.11, bead.r * 0.86);
+  const px = bead.x + (x - bead.x) * 0.55;
+  const py = bead.y + (y - bead.y) * 0.55;
+
+  stampAcrylicDollop(px, py, patR * 1.08, patR * 0.86, app.ptr.angle * 0.3, powder, 0.66);
+
+  // Subtle putty squish: bead spreads and slightly nudges away from press center
+  bead.x += (px - bead.x) * 0.24;
+  bead.y += (py - bead.y) * 0.24;
+  bead.volume = Math.max(0.06, bead.volume - 0.11);
+  bead.r = Math.max(app.geom.nailW * 0.085, bead.maxR * (0.48 + 0.52 * bead.volume));
+  app.acrylic.monomerLevel = Math.max(0.18, app.acrylic.monomerLevel - 0.03);
+
+  if (bead.volume <= 0.08) {
+    commitLiveBead();
+  }
+  return true;
+}
+
+/* Drag through or off the live bead to feather & pull a smooth creamy ribbon down the nail */
+function pullLiveBead(x0, y0, x1, y1) {
+  const bead = app.acrylic.liveBead;
+  if (!bead || bead.volume <= 0.05) return;
+
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 1.2) return;
+
+  const geom = app.geom;
+  const powder = getPowderById(bead.powderId);
+  const spread = Math.max(geom.nailW * 0.11, bead.r * 0.78);
+  const rx = spread * 0.96;
+  const ry = spread * 0.72;
+  const steps = Math.max(1, Math.ceil(dist / 5.5));
+  const strokeAng = Math.atan2(dy, dx);
+
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const px = x0 + dx * t;
+    const py = y0 + dy * t;
+    const strength = 0.42 + 0.34 * bead.volume;
+    stampAcrylicDollop(px, py, rx, ry, strokeAng * 0.35, powder, strength);
+  }
+
+  // Glide the workable bead gently along the Kolinsky belly as volume feathers onto the nail
+  const pullBias = Math.min(0.45, dist * 0.018);
+  bead.x += (x1 - bead.x) * pullBias * 0.55;
+  bead.y += (y1 - bead.y) * pullBias * 0.72;
+  bead.volume = Math.max(0, bead.volume - dist * 0.0036);
+  bead.r = Math.max(geom.nailW * 0.075, bead.maxR * (0.42 + 0.58 * bead.volume));
+  app.acrylic.monomerLevel = Math.max(0.16, app.acrylic.monomerLevel - dist * 0.0010);
+
+  if (bead.volume <= 0.06) {
+    app.acrylic.liveBead = null;
+    workingLiveBead = false;
+  }
+
+  const now = performance.now();
+  if (now - app.lastAnalyzeAt >= ANALYZE_MS) {
+    app.lastAnalyzeAt = now;
+    analyzeAcrylic(false);
+  }
+}
+
+/* Wipe flooded acrylic off cuticle/upper-sidewall skin with monomer-damp Kolinsky tip or Clean brush */
+function applyAcrylicCuticleWipe(x0, y0, x1, y1, skinOnly) {
+  const geom = app.geom;
+  const acrylicCtx = layers.acrylicCtx;
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const dist = Math.hypot(dx, dy);
+  const rx = Math.max(4.4, geom.nailW * 0.042);
+  const ry = Math.max(2.8, geom.nailW * 0.026);
+  const ang = -0.48 + app.ptr.angle * 0.25;
+  const steps = Math.max(1, Math.ceil(dist / 2.2));
+  let erasedAny = false;
+
+  acrylicCtx.save();
+  acrylicCtx.setTransform(app.dpr, 0, 0, app.dpr, 0, 0);
+  acrylicCtx.globalCompositeOperation = "destination-out";
+
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const px = x0 + dx * t;
+    const py = y0 + dy * t;
+    if (skinOnly && !isPointInCuticleSkin(px, py)) continue;
+    acrylicCtx.beginPath();
+    acrylicCtx.ellipse(px, py, rx, ry, ang, 0, Math.PI * 2);
+    acrylicCtx.fill();
+    erasedAny = true;
+  }
+  acrylicCtx.restore();
+
+  if (erasedAny) {
+    markRenderDirty();
+    if (app.acetoneSheen.length > 26) app.acetoneSheen.shift();
+    app.acetoneSheen.push({ x: x1, y: y1, r: rx * 0.85, life: 1.0 });
+
+    const now = performance.now();
+    if (now - app.lastAnalyzeAt >= ANALYZE_MS) {
+      app.lastAnalyzeAt = now;
+      analyzeAcrylic(true);
+    }
+  }
+}
+
+/* =========================================================================
+   EXISTING SALON TOOL INTERACTIONS
    ========================================================================= */
 function applyCuticlePush(x, y, dx, dy) {
   if (dy > 1.5) return;
@@ -245,7 +553,7 @@ function endTipDrag() {
   hooks.updateUI();
 }
 
-/* Acrylic Step 3 — Brush acid-free Bond Primer onto exposed natural nail bed */
+/* Acrylic Bond Primer on exposed natural nail bed */
 function applyPrimer(x0, y0, x1, y1) {
   const geom = app.geom;
   const primerCtx = layers.primerCtx;
@@ -282,14 +590,16 @@ function applyPrimer(x0, y0, x1, y1) {
   }
 }
 
-/* Tangent angle of the nearest live acrylic perimeter edge so the emery board hugs sidewalls & corners */
+/* Tangent angle of nearest live perimeter edge (Shape or Refine) so emery board hugs sidewalls & tip */
 function getFileEdgeAngle(x, y) {
   const geom = app.geom;
+  const isRefine = (getStep() === "refine");
+  const getPt = isRefine ? getRefineTipPoint : getLiveTipPoint;
   let bestI = -1;
   let bestDist = Infinity;
 
   for (let i = 0; i < EDGE_POINTS; i++) {
-    const pt = getLiveTipPoint(i / (EDGE_POINTS - 1));
+    const pt = getPt(i / (EDGE_POINTS - 1));
     const d = Math.hypot(x - pt.x, y - pt.y);
     if (d < bestDist) {
       bestDist = d;
@@ -301,8 +611,8 @@ function getFileEdgeAngle(x, y) {
 
   const iPrev = Math.max(0, bestI - 2);
   const iNext = Math.min(EDGE_POINTS - 1, bestI + 2);
-  const p0 = getLiveTipPoint(iPrev / (EDGE_POINTS - 1));
-  const p1 = getLiveTipPoint(iNext / (EDGE_POINTS - 1));
+  const p0 = getPt(iPrev / (EDGE_POINTS - 1));
+  const p1 = getPt(iNext / (EDGE_POINTS - 1));
   const ang = Math.atan2(p1.y - p0.y, p1.x - p0.x);
   return Math.max(-1.38, Math.min(1.38, ang));
 }
@@ -312,10 +622,57 @@ function applyFiling(x, y, dx, dy) {
   if (speed < 0.6) return;
   const geom = app.geom;
   const nailData = app.nailData;
+  const step = getStep();
+  const isRefine = (step === "refine");
   const acrylic = isAcrylicMode();
-  const hitRadius = acrylic ? (geom.nailW * 0.27) : (geom.nailW * 0.24);
+  const hitRadius = (acrylic || isRefine) ? (geom.nailW * 0.27) : (geom.nailW * 0.24);
   const cappedSpeed = Math.min(speed, 26);
   let changed = false;
+
+  if (isRefine) {
+    for (let i = 0; i < EDGE_POINTS; i++) {
+      if (nailData.refineEdge[i] <= 0.001) continue;
+      const excess = getRefinePointExcess(i);
+      if (excess < 0.45) continue;
+
+      const t = i / (EDGE_POINTS - 1);
+      const pt = getRefineTipPoint(t);
+      const dist = Math.hypot(x - pt.x, y - pt.y);
+
+      if (dist < hitRadius) {
+        const w = Math.cos((dist / hitRadius) * Math.PI * 0.5);
+        const falloff = w * w;
+        const span = excess / nailData.refineEdge[i];
+        const pxShave = (1.55 + cappedSpeed * 0.30) * falloff;
+        const shave = Math.min(nailData.refineEdge[i], pxShave / Math.max(4, span));
+        let nextVal = Math.max(0, nailData.refineEdge[i] - shave);
+        if (nextVal * span < 0.65) nextVal = 0;
+        nailData.refineEdge[i] = nextVal;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      markRenderDirty();
+      // Heavier bright-white acrylic filing dust
+      if (Math.random() < 0.72) {
+        spawnDust(
+          x + (Math.random() - 0.5) * 8,
+          y + 3,
+          dx * 0.16 + (Math.random() - 0.5) * 1.8,
+          dy * 0.10 + 0.55 + Math.random() * 1.2,
+          1.5 + Math.random() * 1.9,
+          "white"
+        );
+      }
+      if (Math.random() < 0.34) {
+        spawnGrit(x + (Math.random() - 0.5) * 14, y + (Math.random() - 0.5) * 6);
+      }
+      recalcRefine();
+      throttledUpdateUI();
+    }
+    return;
+  }
 
   for (let i = 0; i < EDGE_POINTS; i++) {
     if (nailData.edgeY[i] <= 0.001) continue;
@@ -409,7 +766,7 @@ function applyBuff(x0, y0, x1, y1) {
         dx * 0.09 + (Math.random() - 0.5) * 1.1,
         dy * 0.09 + (Math.random() - 0.5) * 0.9,
         1.1 + Math.random() * 1.5,
-        "lilac"
+        isAcrylicMode() ? "white" : "lilac"
       );
     }
   }
@@ -649,6 +1006,11 @@ function eraseChiselStroke(targetCtx, x0, y0, x1, y1, rx, ry, chiselAngle, steps
 }
 
 function applyAcetone(x0, y0, x1, y1) {
+  if (getStep() === "acrylic") {
+    applyAcrylicCuticleWipe(x0, y0, x1, y1, false);
+    return;
+  }
+
   const geom = app.geom;
   const dx = x1 - x0;
   const dy = y1 - y0;
@@ -681,7 +1043,7 @@ function applyAcetone(x0, y0, x1, y1) {
 }
 
 /* =========================================================================
-   POINTER EVENTS ("HOLD CAP" VERTICAL OFFSET)
+   POINTER EVENTS ("HOLD CAP" VERTICAL OFFSET + DIRECT POT TAPS)
    ========================================================================= */
 export function getToolOffset() {
   const nw = app.geom.nailW;
@@ -697,6 +1059,9 @@ export function getToolOffset() {
   }
   if (tool === "buffer") {
     return { x: 0, y: -Math.round(Math.max(76, Math.min(92, nw * 0.68))) };
+  }
+  if (tool === "kolinsky") {
+    return { x: 0, y: -Math.round(Math.max(92, Math.min(114, nw * 0.86))) };
   }
   if (tool === "glue" || tool === "primer" || tool === "clean" || tool === "oil_dropper") {
     return { x: 0, y: -Math.round(Math.max(88, Math.min(108, nw * 0.82))) };
@@ -721,6 +1086,24 @@ export function onPointerDown(e) {
   if (ptr.down && ptr.id !== e.pointerId) return;
 
   const pt = getPoint(e);
+  const step = getStep();
+
+  // Direct-tap corner pots during Acrylic sculpting (zero vertical offset)
+  if (step === "acrylic") {
+    const potHit = hitTestPot(pt);
+    if (potHit) {
+      potGestureActive = true;
+      ptr.down = true;
+      ptr.visible = false;
+      ptr.id = e.pointerId;
+      ptr.rawX = pt.x;
+      ptr.rawY = pt.y;
+      app.idleAlpha = 0;
+      try { dom.canvas.setPointerCapture(e.pointerId); } catch (err) {}
+      handlePotPress(potHit, performance.now());
+      return;
+    }
+  }
 
   if (app.activeTool === "tip") {
     if (!beginTipDrag(pt)) return;
@@ -748,14 +1131,63 @@ export function onPointerDown(e) {
   ptr.lastY = ptr.tipY;
   ptr.vx = 0;
   ptr.vy = 0;
-  ptr.angle = (app.activeTool === "file" && isAcrylicMode())
+  ptr.angle = (app.activeTool === "file" && (isAcrylicMode() || step === "refine"))
     ? getFileEdgeAngle(ptr.tipX, ptr.tipY)
     : 0;
-  ptr.splay = isBrushTool(app.activeTool) ? 0.20 : 0;
+  ptr.splay = (isBrushTool(app.activeTool) || app.activeTool === "kolinsky") ? 0.20 : 0;
   ptr.bend = 0;
   app.idleAlpha = 0;
 
   try { dom.canvas.setPointerCapture(e.pointerId); } catch (err) {}
+
+  if (step === "acrylic" && app.activeTool === "kolinsky") {
+    const ac = app.acrylic;
+    workingLiveBead = false;
+    acrylicCleaningStroke = false;
+
+    if (ac.beadSize > 0.05) {
+      hooks.pushUndo();
+      placeAcrylicBead(ptr.tipX, ptr.tipY);
+      return;
+    }
+
+    // Damp Kolinsky swipe on cuticle/sidewall skin cleans flooded acrylic
+    if (ac.monomerLevel >= 0.15 && app.nailData.metrics.acrylicFlooded && isPointInCuticleSkin(ptr.tipX, ptr.tipY)) {
+      hooks.pushUndo();
+      acrylicCleaningStroke = true;
+      applyAcrylicCuticleWipe(ptr.tipX, ptr.tipY, ptr.tipX, ptr.tipY, true);
+      return;
+    }
+
+    // Pat or pull an active live bead on the nail
+    if (ac.liveBead && ac.liveBead.volume > 0.05) {
+      if (ac.monomerLevel < 0.15) {
+        showToast("Tap monomer to re-wet brush");
+        setTimeout(hideToast, 1400);
+        return;
+      }
+      hooks.pushUndo();
+      if (patLiveBead(ptr.tipX, ptr.tipY)) {
+        workingLiveBead = true;
+      } else {
+        // Touching near enough still engages feathering if dragged toward bead
+        workingLiveBead = Math.hypot(ptr.tipX - ac.liveBead.x, ptr.tipY - ac.liveBead.y) < ac.liveBead.r * 3.0;
+      }
+      return;
+    }
+
+    // No bead on brush and no active live bead on nail — coach user clearly
+    if (ac.monomerLevel < 0.22) {
+      showToast("Tap monomer, then hold powder for a bead");
+      setTimeout(hideToast, 1650);
+    } else {
+      showToast("Hold the powder jar to pick up a bead");
+      setTimeout(hideToast, 1550);
+    }
+    resetIdle(180);
+    return;
+  }
+
   hooks.pushUndo();
 
   if (app.activeTool === "glue") {
@@ -775,6 +1207,13 @@ export function onPointerMove(e) {
   if (isBusy() || getStep() === "complete") { ptr.visible = false; return; }
   if (!ptr.down || ptr.id !== e.pointerId) return;
 
+  if (potGestureActive) {
+    if (app.acrylic.holdingPowder) {
+      updateAcrylicHold(performance.now());
+    }
+    return;
+  }
+
   const pt = getPoint(e);
 
   if (app.activeTool === "tip") {
@@ -787,7 +1226,7 @@ export function onPointerMove(e) {
   const off = getToolOffset();
   const targetX = pt.x + off.x;
   const targetY = pt.y + off.y;
-  const isPolish = isBrushTool(app.activeTool);
+  const isPolish = isBrushTool(app.activeTool) || app.activeTool === "kolinsky";
 
   const nx = isPolish ? (ptr.tipX + (targetX - ptr.tipX) * 0.58) : targetX;
   const ny = isPolish ? (ptr.tipY + (targetY - ptr.tipY) * 0.58) : targetY;
@@ -804,7 +1243,8 @@ export function onPointerMove(e) {
   ptr.vx = ptr.vx * 0.6 + dx * 0.4;
   ptr.vy = ptr.vy * 0.6 + dy * 0.4;
 
-  if (app.activeTool === "file" && isAcrylicMode()) {
+  const step = getStep();
+  if (app.activeTool === "file" && (isAcrylicMode() || step === "refine")) {
     const edgeAngle = getFileEdgeAngle(nx, ny);
     ptr.angle += (edgeAngle - ptr.angle) * 0.22;
   } else {
@@ -822,6 +1262,15 @@ export function onPointerMove(e) {
     ptr.splay = ptr.splay * 0.75 + Math.min(1, spd / 16) * 0.25;
   }
 
+  if (step === "acrylic" && app.activeTool === "kolinsky") {
+    if (acrylicCleaningStroke) {
+      applyAcrylicCuticleWipe(ptr.lastX, ptr.lastY, ptr.tipX, ptr.tipY, true);
+    } else if (workingLiveBead && app.acrylic.liveBead) {
+      pullLiveBead(ptr.lastX, ptr.lastY, ptr.tipX, ptr.tipY);
+    }
+    return;
+  }
+
   if (app.activeTool === "pusher") applyCuticlePush(ptr.tipX, ptr.tipY, dx, dy);
   else if (app.activeTool === "glue") applyGlue(ptr.lastX, ptr.lastY, ptr.tipX, ptr.tipY);
   else if (app.activeTool === "primer") applyPrimer(ptr.lastX, ptr.lastY, ptr.tipX, ptr.tipY);
@@ -836,6 +1285,21 @@ export function onPointerMove(e) {
 export function onPointerUp(e) {
   const ptr = app.ptr;
   if (!ptr.down || ptr.id !== e.pointerId) return;
+
+  if (potGestureActive) {
+    potGestureActive = false;
+    if (app.acrylic.holdingPowder) {
+      updateAcrylicHold(performance.now());
+      app.acrylic.holdingPowder = false;
+      app.acrylic.monomerLevel = Math.max(0.82, app.acrylic.monomerLevel);
+      hooks.updateUI();
+    }
+    ptr.down = false;
+    ptr.visible = false;
+    ptr.id = null;
+    resetIdle(420);
+    return;
+  }
 
   if (app.activeTool === "tip") {
     endTipDrag();
@@ -856,6 +1320,10 @@ export function onPointerUp(e) {
     }
   }
 
+  const wasAcrylicCleaning = acrylicCleaningStroke || app.activeTool === "clean";
+  workingLiveBead = false;
+  acrylicCleaningStroke = false;
+
   ptr.down = false;
   ptr.visible = false;
   ptr.id = null;
@@ -875,6 +1343,7 @@ export function onPointerUp(e) {
     }
   }
   else if (step === "primer") analyzePrimer();
+  else if (step === "acrylic") analyzeAcrylic(wasAcrylicCleaning);
   else if (step === "buff") analyzeBuff();
   else if (step === "oil") analyzeOil();
   else if (isPolishStep(step)) {
