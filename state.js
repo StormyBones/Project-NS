@@ -1,5 +1,5 @@
 /* =========================================================================
-   STATE, CONSTANTS, OFFSCREEN BUFFERS & SHARED HELPERS (v1.1a4)
+   STATE, CONSTANTS, OFFSCREEN BUFFERS & SHARED HELPERS (v1.1a5)
    ========================================================================= */
 
 export const POLISHES = [
@@ -63,7 +63,7 @@ export const BUFF_ANIM_MS    = 650;
 export const UV_CURE_MS      = 750;
 export const GLINT_MS        = 780;
 export const RESET_ANIM_MS   = 520;
-export const ANALYZE_MS      = 340;
+export const ANALYZE_MS      = 600;
 export const UI_THROTTLE_MS  = 65;
 
 /* =========================================================================
@@ -196,6 +196,7 @@ export const app = {
   lastAnalyzeAt: 0,
   lastUiAt: 0,
   renderVer: 0,
+  topFloodPending: false,
   lastCenteredStep: -1,
 
   nailMaskIndices: [],
@@ -505,6 +506,7 @@ export function restoreBox(targetCtx, snapBox) {
   targetCtx.clearRect(0, 0, targetCtx.canvas.width, targetCtx.canvas.height);
   targetCtx.drawImage(snapBox.canvas, 0, 0, snapBox.sw, snapBox.sh, snapBox.sx, snapBox.sy, snapBox.sw, snapBox.sh);
   targetCtx.setTransform(app.dpr, 0, 0, app.dpr, 0, 0);
+  if (getStep() === "top") app.topFloodPending = true;
   markRenderDirty();
 }
 
