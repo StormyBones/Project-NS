@@ -91,10 +91,19 @@ export function createOvergrownEdge() {
   return arr;
 }
 
+export function createAcrylicTipEdge() {
+  const arr = [];
+  for (let i = 0; i < EDGE_POINTS; i++) {
+    arr.push(0.19);
+  }
+  return arr;
+}
+
 export function createFreshNailData(mode = "natural", length = "medium") {
-  const rawEdge = createOvergrownEdge();
   const isAcrylic = mode === "acrylic";
+  const rawEdge = isAcrylic ? createAcrylicTipEdge() : createOvergrownEdge();
   return {
+
     mode: isAcrylic ? "acrylic" : "natural",
     length: LENGTHS[length] ? length : "medium",
     shape: isAcrylic ? "coffin" : "squoval",
