@@ -1,5 +1,5 @@
 /* =========================================================================
-   2-ZONE TAPERED NAIL GEOMETRY, SMOOTH SALON CURVES & PIXEL ANALYZERS (v1.1a)
+   2-ZONE TAPERED NAIL GEOMETRY, UNCUT TIP SHAPING & PIXEL ANALYZERS (v1.1a3)
    ========================================================================= */
 
 import {
@@ -77,7 +77,7 @@ export function computeGeometry() {
 /* Starting vertical rest offset for the draggable plastic tip in Step 2 */
 export function getInitialTipOffsetY() {
   const geom = app.geom;
-  const snappedBottom = geom.nailTopY + geom.nailLen + geom.nailW * 0.22;
+  const snappedBottom = geom.nailTopY + geom.nailLen + geom.nailW * 0.16;
   const avail = (app.viewH - 14) - snappedBottom;
   return Math.round(Math.max(36, Math.min(82, avail * 0.72)));
 }
@@ -192,9 +192,9 @@ function evalBezier1D(s, p0, p1, p2, p3) {
 
 function getCurveParams(shape) {
   if (shape === "almond") {
-    return { a: 0.34, b: 0.30, c: 1.00, sStart: 0.42 };
+    return { a: 0.34, b: 0.30, c: 1.00 };
   }
-  return { a: 0.22, b: 0.11, c: 0.82, sStart: 0.44 };
+  return { a: 0.22, b: 0.11, c: 0.82 };
 }
 
 function evalSidePoint(s, side, shape) {
@@ -227,6 +227,98 @@ export function getTipHalfWidth(shape) {
   return hw;
 }
 
+/* Uncut straight-walled factory square plastic tip perimeter (t: 0 left stress -> 0.5 center -> 1 right stress) */
+export function getRawAcrylicTipPoint(t) {
+  const geom = app.geom;
+  const cx = geom.nailCX;
+  const hw = geom.nailW * 0.5;
+  const stressY = geom.taperStartY;
+  const rawBottom = geom.nailTopY + geom.nailLen + geom.nailW * 0.15;
+
+  if (t <= 0.30) {
+    const u = t / 0.30;
+    return { x: cx - hw, y: stressY + u * (rawBottom - stressY) };
+  }
+  if (t >= 0.70) {
+    const u = (t - 0.70) / 0.30;
+    return { x: cx + hw, y: rawBottom - u * (rawBottom - stressY) };
+  }
+  const u = (t - 0.30) / 0.40;
+  return { x: (cx - hw) + u * (hw * 2), y: rawBottom };
+}
+
+/* Target acrylic perimeter matching t ∈ [0, 1] of getRawAcrylicTipPoint(t) */
+function getTargetAcrylicTipPoint(t, shape) {
+  const geom = app.geom;
+  const cx = geom.nailCX;
+  const hw = geom.nailW * 0.5;
+  const stressY = geom.taperStartY;
+  const bottom = geom.nailTopY + geom.nailLen;
+
+  if (shape === "almond" || shape === "stiletto") {
+    if (t <= 0.50) {
+      return evalSidePoint(t / 0.50, -1, shape);
+    }
+    return evalSidePoint((1 - t) / 0.50, 1, shape);
+  }
+
+  if (shape === "coffin") {
+    const tipHW = getTipHalfWidth("coffin");
+    const cornerY = bottom - geom.nailW * 0.036;
+
+    if (t <= 0.30) {
+      const u = t / 0.30;
+      const ease = u < 0.14 ? (u * u) / 0.28 : (u - 0.07);
+      const norm = ease / 0.93;
+      return {
+        x: (cx - hw) + norm * (hw - tipHW),
+        y: stressY + u * (cornerY - stressY)
+      };
+    }
+    if (t >= 0.70) {
+      const u = (1 - t) / 0.30;
+      const ease = u < 0.14 ? (u * u) / 0.28 : (u - 0.07);
+      const norm = ease / 0.93;
+      return {
+        x: (cx + hw) - norm * (hw - tipHW),
+        y: stressY + u * (cornerY - stressY)
+      };
+    }
+    const u = (t - 0.30) / 0.40;
+    const absU = Math.abs((u - 0.5) * 2);
+    const bevel = absU > 0.82 ? Math.pow((absU - 0.82) / 0.18, 2) * geom.nailW * 0.036 : 0;
+    return {
+      x: (cx - tipHW) + u * (tipHW * 2),
+      y: bottom - bevel
+    };
+  }
+
+  // Acrylic Square & Squoval — straight sidewalls above cornerY match raw tip exactly (zero phantom sidewall excess)
+  const rawBottom = bottom + geom.nailW * 0.15;
+  const cornerDrop = (shape === "square") ? geom.nailW * 0.055 : geom.nailW * 0.16;
+  const cornerY = bottom - cornerDrop;
+
+  if (t <= 0.30) {
+    const rawY = stressY + (t / 0.30) * (rawBottom - stressY);
+    return { x: cx - hw, y: Math.min(rawY, cornerY) };
+  }
+  if (t >= 0.70) {
+    const rawY = rawBottom - ((t - 0.70) / 0.30) * (rawBottom - stressY);
+    return { x: cx + hw, y: Math.min(rawY, cornerY) };
+  }
+
+  const u = (t - 0.30) / 0.40;
+  const absU = Math.abs((u - 0.5) * 2);
+  let y = bottom;
+  if (shape === "square") {
+    const sq = absU > 0.86 ? Math.pow((absU - 0.86) / 0.14, 2) * geom.nailW * 0.055 : 0;
+    y = bottom - sq;
+  } else {
+    y = bottom - Math.pow(absU, 3.2) * geom.nailW * 0.16;
+  }
+  return { x: (cx - hw) + u * (hw * 2), y };
+}
+
 export function getTargetTipY(t, shape) {
   const geom = app.geom;
   const u = (t - 0.5) * 2;
@@ -241,34 +333,20 @@ export function getTargetTipY(t, shape) {
     const sq = absU > 0.86 ? Math.pow((absU - 0.86) / 0.14, 2) * geom.nailW * 0.055 : 0;
     return bottom - sq;
   }
-  if (shape === "coffin") {
-    const cf = absU > 0.82 ? Math.pow((absU - 0.82) / 0.18, 2) * geom.nailW * 0.036 : 0;
-    return bottom - cf;
-  }
-  if (shape === "almond" || shape === "stiletto") {
-    return getTargetTipPoint(t, shape).y;
-  }
-  // Squoval (Natural & Acrylic)
+  // Natural Squoval
   const sqv = Math.pow(absU, 3.2) * geom.nailW * 0.16;
   return bottom - sqv;
 }
 
-/* Unified parametric target point along the filing edge (t: 0 left -> 1 right) */
+/* Unified parametric target point along the filing perimeter */
 export function getTargetTipPoint(t, shape) {
-  if (shape === "almond" || shape === "stiletto") {
-    const { sStart } = getCurveParams(shape);
-    if (t <= 0.5) {
-      const s = sStart + (1 - sStart) * (t * 2);
-      return evalSidePoint(s, -1, shape);
-    }
-    const s = 1 - (1 - sStart) * ((t - 0.5) * 2);
-    return evalSidePoint(s, 1, shape);
+  if (isAcrylicMode()) {
+    return getTargetAcrylicTipPoint(t, shape);
   }
-
   const geom = app.geom;
-  const tipHW = getTipHalfWidth(shape);
+  const hw = geom.nailW * 0.5;
   return {
-    x: geom.nailCX - tipHW + t * (tipHW * 2),
+    x: geom.nailCX - hw + t * (hw * 2),
     y: getTargetTipY(t, shape)
   };
 }
@@ -277,7 +355,6 @@ export function getLiveTipPoint(t) {
   const geom = app.geom;
   const nailData = app.nailData;
   const shape = nailData.shape;
-  const base = getTargetTipPoint(t, shape);
 
   const idxF = Math.max(0, Math.min(EDGE_POINTS - 1, t * (EDGE_POINTS - 1)));
   const i0 = Math.floor(idxF);
@@ -285,14 +362,16 @@ export function getLiveTipPoint(t) {
   const frac = idxF - i0;
   const extra = nailData.edgeY[i0] * (1 - frac) + nailData.edgeY[i1] * frac;
 
-  if (shape === "almond" || shape === "stiletto") {
-    const endFade = Math.pow(Math.max(0, Math.sin(t * Math.PI)), 0.35);
+  if (isAcrylicMode()) {
+    const tgt = getTargetAcrylicTipPoint(t, shape);
+    const raw = getRawAcrylicTipPoint(t);
     return {
-      x: base.x,
-      y: base.y + extra * geom.nailW * 0.72 * endFade
+      x: tgt.x + (raw.x - tgt.x) * extra,
+      y: tgt.y + (raw.y - tgt.y) * extra
     };
   }
 
+  const base = getTargetTipPoint(t, shape);
   return {
     x: base.x,
     y: base.y + extra * geom.nailW * 0.85
@@ -303,80 +382,32 @@ export function getLiveTipY(t) {
   return getLiveTipPoint(t).y;
 }
 
+/* Remaining visual pixel distance to shave at perimeter index i */
+export function getFilePointExcess(i) {
+  const nailData = app.nailData;
+  const t = i / (EDGE_POINTS - 1);
+  if (isAcrylicMode()) {
+    const rawPt = getRawAcrylicTipPoint(t);
+    const tgtPt = getTargetAcrylicTipPoint(t, nailData.shape);
+    const span = Math.hypot(rawPt.x - tgtPt.x, rawPt.y - tgtPt.y);
+    return span * nailData.edgeY[i];
+  }
+  return nailData.edgeY[i] * app.geom.nailW * 0.85;
+}
+
 /* Draggable translucent half-well plastic tip form (offsetX/Y = 0 when snapped) */
 export function traceTipFormPath(c, ox = 0, oy = 0, mode = "live") {
   const geom = app.geom;
   const shape = app.nailData.shape;
   const cx = geom.nailCX;
   const hw = geom.nailW * 0.5;
-  const stressY = geom.taperStartY;
   const well = getTipWellMetrics();
 
   c.beginPath();
   c.moveTo(cx - hw + ox, well.sideY + oy);
   c.quadraticCurveTo(cx + ox, well.ctrlY + oy, cx + hw + ox, well.sideY + oy);
 
-  if (shape === "almond" || shape === "stiletto") {
-    const { sStart } = getCurveParams(shape);
-    const sideSteps = 8;
-
-    c.lineTo(cx + hw + ox, stressY + oy);
-    for (let k = 1; k <= sideSteps; k++) {
-      const pt = evalSidePoint((k / sideSteps) * sStart, 1, shape);
-      c.lineTo(pt.x + ox, pt.y + oy);
-    }
-
-    for (let i = EDGE_POINTS - 2; i >= 0; i--) {
-      const t = i / (EDGE_POINTS - 1);
-      const pt = (mode === "live") ? getLiveTipPoint(t) : getTargetTipPoint(t, shape);
-      c.lineTo(pt.x + ox, pt.y + oy);
-    }
-
-    for (let k = sideSteps - 1; k >= 0; k--) {
-      const pt = evalSidePoint((k / sideSteps) * sStart, -1, shape);
-      c.lineTo(pt.x + ox, pt.y + oy);
-    }
-
-    c.closePath();
-    return;
-  }
-
-  const rightCorner = (mode === "live") ? getLiveTipPoint(1) : getTargetTipPoint(1, shape);
-  const leftCorner  = (mode === "live") ? getLiveTipPoint(0) : getTargetTipPoint(0, shape);
-
-  if (shape === "coffin") {
-    const dyR = Math.max(4, rightCorner.y - stressY);
-    const blendR = Math.min(geom.nailW * 0.10, dyR * 0.18);
-    const fracR = Math.min(0.22, blendR / dyR);
-    c.lineTo(cx + hw + ox, stressY - blendR * 0.6 + oy);
-    c.quadraticCurveTo(
-      cx + hw + ox, stressY + oy,
-      cx + hw + (rightCorner.x - (cx + hw)) * fracR + ox,
-      stressY + dyR * fracR + oy
-    );
-    c.lineTo(rightCorner.x + ox, rightCorner.y + oy);
-
-    for (let i = EDGE_POINTS - 2; i >= 0; i--) {
-      const t = i / (EDGE_POINTS - 1);
-      const pt = (mode === "live") ? getLiveTipPoint(t) : getTargetTipPoint(t, shape);
-      c.lineTo(pt.x + ox, pt.y + oy);
-    }
-
-    const dyL = Math.max(4, leftCorner.y - stressY);
-    const blendL = Math.min(geom.nailW * 0.10, dyL * 0.18);
-    const fracL = Math.min(0.22, blendL / dyL);
-    c.lineTo(
-      cx - hw + (leftCorner.x - (cx - hw)) * fracL + ox,
-      stressY + dyL * fracL + oy
-    );
-    c.quadraticCurveTo(cx - hw + ox, stressY + oy, cx - hw + ox, stressY - blendL * 0.6 + oy);
-    c.closePath();
-    return;
-  }
-
-  // Square, Squoval & Round
-  c.lineTo(rightCorner.x + ox, rightCorner.y + oy);
-  for (let i = EDGE_POINTS - 2; i >= 0; i--) {
+  for (let i = EDGE_POINTS - 1; i >= 0; i--) {
     const t = i / (EDGE_POINTS - 1);
     const pt = (mode === "live") ? getLiveTipPoint(t) : getTargetTipPoint(t, shape);
     c.lineTo(pt.x + ox, pt.y + oy);
@@ -392,7 +423,6 @@ export function traceNailPath(c, mode) {
   const hw = geom.nailW * 0.5;
   const topY = geom.nailTopY;
   const archH = geom.nailW * 0.22;
-  const stressY = geom.taperStartY;
 
   c.beginPath();
   c.moveTo(cx - hw, topY + archH);
@@ -402,67 +432,7 @@ export function traceNailPath(c, mode) {
     cx + hw, topY + archH
   );
 
-  if (shape === "almond" || shape === "stiletto") {
-    const { sStart } = getCurveParams(shape);
-    const sideSteps = 8;
-
-    c.lineTo(cx + hw, stressY);
-    for (let k = 1; k <= sideSteps; k++) {
-      const pt = evalSidePoint((k / sideSteps) * sStart, 1, shape);
-      c.lineTo(pt.x, pt.y);
-    }
-
-    for (let i = EDGE_POINTS - 2; i >= 0; i--) {
-      const t = i / (EDGE_POINTS - 1);
-      const pt = (mode === "live") ? getLiveTipPoint(t) : getTargetTipPoint(t, shape);
-      c.lineTo(pt.x, pt.y);
-    }
-
-    for (let k = sideSteps - 1; k >= 0; k--) {
-      const pt = evalSidePoint((k / sideSteps) * sStart, -1, shape);
-      c.lineTo(pt.x, pt.y);
-    }
-
-    c.closePath();
-    return;
-  }
-
-  const rightCorner = (mode === "live") ? getLiveTipPoint(1) : getTargetTipPoint(1, shape);
-  const leftCorner  = (mode === "live") ? getLiveTipPoint(0) : getTargetTipPoint(0, shape);
-
-  if (shape === "coffin") {
-    const dyR = Math.max(4, rightCorner.y - stressY);
-    const blendR = Math.min(geom.nailW * 0.10, dyR * 0.18);
-    const fracR = Math.min(0.22, blendR / dyR);
-    c.lineTo(cx + hw, stressY - blendR * 0.6);
-    c.quadraticCurveTo(
-      cx + hw, stressY,
-      cx + hw + (rightCorner.x - (cx + hw)) * fracR,
-      stressY + dyR * fracR
-    );
-    c.lineTo(rightCorner.x, rightCorner.y);
-
-    for (let i = EDGE_POINTS - 2; i >= 0; i--) {
-      const t = i / (EDGE_POINTS - 1);
-      const pt = (mode === "live") ? getLiveTipPoint(t) : getTargetTipPoint(t, shape);
-      c.lineTo(pt.x, pt.y);
-    }
-
-    const dyL = Math.max(4, leftCorner.y - stressY);
-    const blendL = Math.min(geom.nailW * 0.10, dyL * 0.18);
-    const fracL = Math.min(0.22, blendL / dyL);
-    c.lineTo(
-      cx - hw + (leftCorner.x - (cx - hw)) * fracL,
-      stressY + dyL * fracL
-    );
-    c.quadraticCurveTo(cx - hw, stressY, cx - hw, stressY - blendL * 0.6);
-    c.closePath();
-    return;
-  }
-
-  // Natural shapes (round, squoval, square) and Acrylic square & squoval
-  c.lineTo(rightCorner.x, rightCorner.y);
-  for (let i = EDGE_POINTS - 2; i >= 0; i--) {
+  for (let i = EDGE_POINTS - 1; i >= 0; i--) {
     const t = i / (EDGE_POINTS - 1);
     const pt = (mode === "live") ? getLiveTipPoint(t) : getTargetTipPoint(t, shape);
     c.lineTo(pt.x, pt.y);
@@ -481,11 +451,26 @@ export function tracePaintableRegion(c) {
   const leftSkinX = cx - fingerHW;
   const rightSkinX = cx + fingerHW;
   const topBoxY = geom.boxY;
-  const stressY = geom.taperStartY;
+  const bedSidewallY = geom.nailTopY + geom.bedLen * 0.92;
+
+  if (isAcrylicMode()) {
+    c.beginPath();
+    c.moveTo(leftSkinX, topBoxY);
+    c.lineTo(rightSkinX, topBoxY);
+    c.lineTo(rightSkinX, bedSidewallY);
+    c.lineTo(rightEdgeX, bedSidewallY);
+    for (let i = EDGE_POINTS - 1; i >= 0; i--) {
+      const pt = getTargetTipPoint(i / (EDGE_POINTS - 1), shape);
+      c.lineTo(pt.x, pt.y);
+    }
+    c.lineTo(leftEdgeX, bedSidewallY);
+    c.lineTo(leftSkinX, bedSidewallY);
+    c.closePath();
+    return;
+  }
 
   const leftCorner = getTargetTipPoint(0, shape);
   const rightCorner = getTargetTipPoint(1, shape);
-  const bedSidewallY = geom.nailTopY + geom.bedLen * 0.92;
   const leftSidewallBottomY = Math.min(leftCorner.y, bedSidewallY);
   const rightSidewallBottomY = Math.min(rightCorner.y, bedSidewallY);
 
@@ -494,61 +479,6 @@ export function tracePaintableRegion(c) {
   c.lineTo(rightSkinX, topBoxY);
   c.lineTo(rightSkinX, rightSidewallBottomY);
   c.lineTo(rightEdgeX, rightSidewallBottomY);
-
-  if (shape === "almond" || shape === "stiletto") {
-    const { sStart } = getCurveParams(shape);
-    const sideSteps = 8;
-
-    c.lineTo(rightEdgeX, stressY);
-    for (let k = 1; k <= sideSteps; k++) {
-      const pt = evalSidePoint((k / sideSteps) * sStart, 1, shape);
-      c.lineTo(pt.x, pt.y);
-    }
-    for (let i = EDGE_POINTS - 2; i >= 0; i--) {
-      const pt = getTargetTipPoint(i / (EDGE_POINTS - 1), shape);
-      c.lineTo(pt.x, pt.y);
-    }
-    for (let k = sideSteps - 1; k >= 0; k--) {
-      const pt = evalSidePoint((k / sideSteps) * sStart, -1, shape);
-      c.lineTo(pt.x, pt.y);
-    }
-    c.lineTo(leftEdgeX, leftSidewallBottomY);
-    c.lineTo(leftSkinX, leftSidewallBottomY);
-    c.closePath();
-    return;
-  }
-
-  if (shape === "coffin") {
-    const dyR = Math.max(4, rightCorner.y - stressY);
-    const blendR = Math.min(geom.nailW * 0.10, dyR * 0.18);
-    const fracR = Math.min(0.22, blendR / dyR);
-    c.lineTo(rightEdgeX, stressY - blendR * 0.6);
-    c.quadraticCurveTo(
-      rightEdgeX, stressY,
-      rightEdgeX + (rightCorner.x - rightEdgeX) * fracR,
-      stressY + dyR * fracR
-    );
-    c.lineTo(rightCorner.x, rightCorner.y);
-
-    for (let i = EDGE_POINTS - 2; i >= 0; i--) {
-      const pt = getTargetTipPoint(i / (EDGE_POINTS - 1), shape);
-      c.lineTo(pt.x, pt.y);
-    }
-
-    const dyL = Math.max(4, leftCorner.y - stressY);
-    const blendL = Math.min(geom.nailW * 0.10, dyL * 0.18);
-    const fracL = Math.min(0.22, blendL / dyL);
-    c.lineTo(
-      leftEdgeX + (leftCorner.x - leftEdgeX) * fracL,
-      stressY + dyL * fracL
-    );
-    c.quadraticCurveTo(leftEdgeX, stressY, leftEdgeX, stressY - blendL * 0.6);
-    c.lineTo(leftEdgeX, leftSidewallBottomY);
-    c.lineTo(leftSkinX, leftSidewallBottomY);
-    c.closePath();
-    return;
-  }
-
   c.lineTo(rightCorner.x, rightCorner.y);
   for (let i = EDGE_POINTS - 2; i >= 0; i--) {
     const pt = getTargetTipPoint(i / (EDGE_POINTS - 1), shape);
@@ -679,14 +609,30 @@ export function recalcCuticles() {
 }
 
 export function recalcFile() {
+  const nailData = app.nailData;
   let sumRaw = 0;
   let sumCur = 0;
-  for (let i = 0; i < EDGE_POINTS; i++) {
-    sumRaw += app.nailData.rawEdgeY[i];
-    sumCur += app.nailData.edgeY[i];
+
+  if (isAcrylicMode()) {
+    const shape = nailData.shape;
+    for (let i = 0; i < EDGE_POINTS; i++) {
+      const t = i / (EDGE_POINTS - 1);
+      const rawPt = getRawAcrylicTipPoint(t);
+      const tgtPt = getTargetAcrylicTipPoint(t, shape);
+      const span = Math.hypot(rawPt.x - tgtPt.x, rawPt.y - tgtPt.y);
+      if (span < 0.75) continue;
+      sumRaw += span * nailData.rawEdgeY[i];
+      sumCur += span * nailData.edgeY[i];
+    }
+  } else {
+    for (let i = 0; i < EDGE_POINTS; i++) {
+      sumRaw += nailData.rawEdgeY[i];
+      sumCur += nailData.edgeY[i];
+    }
   }
+
   const prog = sumRaw > 0 ? Math.max(0, Math.min(1, 1 - sumCur / sumRaw)) : 1;
-  app.nailData.metrics.file = prog;
+  nailData.metrics.file = prog;
   if (prog >= 0.93 && !app.fileGlint.played && getStep() === "file") {
     app.fileGlint.played = true;
     app.fileGlint.active = true;
@@ -732,7 +678,7 @@ export function analyzeGlue() {
       }
     }
 
-        const prog = total > 0 ? Math.min(1, covered / total) : 0;
+    const prog = total > 0 ? Math.min(1, covered / total) : 0;
     app.nailData.metrics.glue = prog;
     if (!app.ptr.down) {
       app.nailData.phases.tip.glueDone = (prog >= 0.78) || app.nailData.phases.tip.placed;
