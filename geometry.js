@@ -1,5 +1,5 @@
 /* =========================================================================
-   2-ZONE TAPERED NAIL GEOMETRY, ACRYLIC OVERHANG & PIXEL ANALYZERS (v1.1b)
+   2-ZONE TAPERED NAIL GEOMETRY, ACRYLIC OVERHANG & PIXEL ANALYZERS (v1.1b2)
    ========================================================================= */
 
 import {
@@ -414,12 +414,52 @@ function getRefineMaxBulgePx() {
   return app.geom.nailW * 0.13;
 }
 
-function getRefineEndTaper(t) {
-  return Math.min(1, t / 0.10, (1 - t) / 0.10);
+/* Smooth taper at stress-point ends AND at sharp pointed tips (keeps Stiletto razor-sharp) */
+function getRefineTaper(t, shape) {
+  const endTaper = Math.min(1, t / 0.10, (1 - t) / 0.10);
+  if (shape === "stiletto") {
+    const tipDist = Math.abs(t - 0.5);
+    if (tipDist < 0.10) {
+      const k = tipDist / 0.10;
+      return endTaper * (0.38 + 0.62 * k * k);
+    }
+  } else if (shape === "almond") {
+    const tipDist = Math.abs(t - 0.5);
+    if (tipDist < 0.08) {
+      const k = tipDist / 0.08;
+      return endTaper * (0.76 + 0.24 * k);
+    }
+  }
+  return endTaper;
 }
 
 function getRefineOutwardNormal(t, shape) {
-  const dt = 0.035;
+  const dt = 0.032;
+
+  // Keep pointed-tip tangents one-sided so the normal never flips or blunts the apex
+  if (shape === "stiletto" || shape === "almond") {
+    if (Math.abs(t - 0.5) < 0.004) {
+      return { nx: 0, ny: 1 };
+    }
+    let t0, t1;
+    if (t < 0.5) {
+      t0 = Math.max(0, t - dt);
+      t1 = Math.min(0.5, t + dt);
+    } else {
+      t0 = Math.max(0.5, t - dt);
+      t1 = Math.min(1, t + dt);
+    }
+    const p0 = getTargetAcrylicTipPoint(t0, shape);
+    const p1 = getTargetAcrylicTipPoint(t1, shape);
+    const dx = p1.x - p0.x;
+    const dy = p1.y - p0.y;
+    const len = Math.hypot(dx, dy);
+    if (len >= 0.5) {
+      return { nx: -dy / len, ny: dx / len };
+    }
+    return { nx: 0, ny: 1 };
+  }
+
   const p0 = getTargetAcrylicTipPoint(Math.max(0, t - dt), shape);
   const p1 = getTargetAcrylicTipPoint(Math.min(1, t + dt), shape);
   const dx = p1.x - p0.x;
@@ -438,7 +478,7 @@ function getRefineOutwardNormal(t, shape) {
 function getRefineOuterLimitPoint(t, shape) {
   const tgt = getTargetAcrylicTipPoint(t, shape);
   const n = getRefineOutwardNormal(t, shape);
-  const d = getRefineMaxBulgePx() * getRefineEndTaper(t);
+  const d = getRefineMaxBulgePx() * getRefineTaper(t, shape);
   return { x: tgt.x + n.nx * d, y: tgt.y + n.ny * d };
 }
 
@@ -453,14 +493,14 @@ export function getRefineTipPoint(t) {
   const i1 = Math.min(EDGE_POINTS - 1, i0 + 1);
   const frac = idxF - i0;
   const extra = nailData.refineEdge[i0] * (1 - frac) + nailData.refineEdge[i1] * frac;
-  const d = getRefineMaxBulgePx() * getRefineEndTaper(t) * extra;
+  const d = getRefineMaxBulgePx() * getRefineTaper(t, shape) * extra;
 
   return { x: tgt.x + n.nx * d, y: tgt.y + n.ny * d };
 }
 
 export function getRefinePointExcess(i) {
   const t = i / (EDGE_POINTS - 1);
-  return getRefineMaxBulgePx() * getRefineEndTaper(t) * app.nailData.refineEdge[i];
+  return getRefineMaxBulgePx() * getRefineTaper(t, app.nailData.shape) * app.nailData.refineEdge[i];
 }
 
 /* Measure where sculpted acrylic actually bulged past sidewalls/tip to drive File 2 (Refine) */
@@ -497,7 +537,7 @@ export function buildRefineEdgeFromAcrylic() {
 
     for (let i = 0; i < EDGE_POINTS; i++) {
       const t = i / (EDGE_POINTS - 1);
-      const taper = getRefineEndTaper(t);
+      const taper = getRefineTaper(t, shape);
       if (taper < 0.05) {
         raw[i] = 0;
         continue;
@@ -515,7 +555,7 @@ export function buildRefineEdgeFromAcrylic() {
         const ay = Math.round(((wy - geom.boxY) / Math.max(1, geom.boxH)) * (ANALYZE_H - 1));
         if (ax >= 0 && ax < ANALYZE_W && ay >= 0 && ay < ANALYZE_H) {
           const aIdx = (ay * ANALYZE_W + ax) * 4 + 3;
-          if (px[aIdx] > 42) measured = frac;
+          if (px[aIdx] > 36) measured = frac;
         }
       }
       raw[i] = Math.max(base[i], Math.min(1.0, measured));
@@ -823,12 +863,13 @@ export function recalcFile() {
 export function recalcRefine() {
   const nailData = app.nailData;
   const maxBulge = getRefineMaxBulgePx();
+  const shape = nailData.shape;
   let sumRaw = 0;
   let sumCur = 0;
 
   for (let i = 0; i < EDGE_POINTS; i++) {
     const t = i / (EDGE_POINTS - 1);
-    const span = maxBulge * getRefineEndTaper(t);
+    const span = maxBulge * getRefineTaper(t, shape);
     if (span < 0.75) continue;
     sumRaw += span * nailData.refineRawEdge[i];
     sumCur += span * nailData.refineEdge[i];
@@ -978,7 +1019,7 @@ export function analyzeAcrylic(wasCleaning = false) {
 
     for (let i = 0; i < total; i++) {
       const aIdx = app.nailMaskIndices[i];
-      if (px[aIdx] > 48) {
+      if (px[aIdx] > 36) {
         covered++;
       } else {
         const pIdx = aIdx >> 2;
@@ -1014,7 +1055,7 @@ export function analyzeAcrylic(wasCleaning = false) {
     let floodY = 0;
     for (let j = 0; j < app.skinMaskIndices.length; j++) {
       const sIdx = app.skinMaskIndices[j];
-      if (px[sIdx] > 48) {
+      if (px[sIdx] > 36) {
         const sp = sIdx >> 2;
         const gx = sp % ANALYZE_W;
         const gy = Math.floor(sp / ANALYZE_W);
