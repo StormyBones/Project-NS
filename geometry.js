@@ -1,5 +1,5 @@
 /* =========================================================================
-   2-ZONE TAPERED NAIL GEOMETRY, UNCUT TIP SHAPING & PIXEL ANALYZERS (v1.1a3)
+   2-ZONE TAPERED NAIL GEOMETRY, ACRYLIC OVERHANG & PIXEL ANALYZERS (v1.1b)
    ========================================================================= */
 
 import {
@@ -10,6 +10,7 @@ import {
   ANALYZE_W,
   ANALYZE_H,
   createCuticleBaseline,
+  createRefineEdge,
   layers,
   app,
   hooks,
@@ -72,6 +73,17 @@ export function computeGeometry() {
   geom.padY = py0;
   geom.padW = Math.max(1, px1 - px0);
   geom.padH = Math.max(1, py1 - py0);
+
+  // Bottom-corner monomer dappen dish (left) & acrylic powder jar (right)
+  const potR = Math.round(Math.max(25, Math.min(34, minDim * 0.082)));
+  const potMarginX = Math.round(Math.max(potR + 12, app.viewW * 0.115));
+  const potY = Math.round(Math.max(geom.nailTopY + geom.bedLen * 0.55, app.viewH - potR - 26));
+  app.pots.monomer.x = potMarginX;
+  app.pots.monomer.y = potY;
+  app.pots.monomer.r = potR;
+  app.pots.powder.x = app.viewW - potMarginX;
+  app.pots.powder.y = potY;
+  app.pots.powder.r = potR;
 }
 
 /* Starting vertical rest offset for the draggable plastic tip in Step 2 */
@@ -293,7 +305,7 @@ function getTargetAcrylicTipPoint(t, shape) {
     };
   }
 
-  // Acrylic Square & Squoval — straight sidewalls above cornerY match raw tip exactly (zero phantom sidewall excess)
+  // Acrylic Square & Squoval — straight sidewalls above cornerY match raw tip exactly
   const rawBottom = bottom + geom.nailW * 0.15;
   const cornerDrop = (shape === "square") ? geom.nailW * 0.055 : geom.nailW * 0.16;
   const cornerY = bottom - cornerDrop;
@@ -382,7 +394,7 @@ export function getLiveTipY(t) {
   return getLiveTipPoint(t).y;
 }
 
-/* Remaining visual pixel distance to shave at perimeter index i */
+/* Remaining visual pixel distance to shave at perimeter index i (File 1: Shape) */
 export function getFilePointExcess(i) {
   const nailData = app.nailData;
   const t = i / (EDGE_POINTS - 1);
@@ -393,6 +405,169 @@ export function getFilePointExcess(i) {
     return span * nailData.edgeY[i];
   }
   return nailData.edgeY[i] * app.geom.nailW * 0.85;
+}
+
+/* =========================================================================
+   ACRYLIC OVERHANG & FILE 2 (REFINE) PERIMETER HELPERS
+   ========================================================================= */
+function getRefineMaxBulgePx() {
+  return app.geom.nailW * 0.13;
+}
+
+function getRefineEndTaper(t) {
+  return Math.min(1, t / 0.10, (1 - t) / 0.10);
+}
+
+function getRefineOutwardNormal(t, shape) {
+  const dt = 0.035;
+  const p0 = getTargetAcrylicTipPoint(Math.max(0, t - dt), shape);
+  const p1 = getTargetAcrylicTipPoint(Math.min(1, t + dt), shape);
+  const dx = p1.x - p0.x;
+  const dy = p1.y - p0.y;
+  const len = Math.hypot(dx, dy);
+  if (len >= 0.5) {
+    return { nx: -dy / len, ny: dx / len };
+  }
+  const pt = getTargetAcrylicTipPoint(t, shape);
+  const rx = pt.x - app.geom.nailCX;
+  const ry = pt.y - (app.geom.taperStartY - app.geom.nailW * 0.2);
+  const rLen = Math.max(1, Math.hypot(rx, ry));
+  return { nx: rx / rLen, ny: ry / rLen };
+}
+
+function getRefineOuterLimitPoint(t, shape) {
+  const tgt = getTargetAcrylicTipPoint(t, shape);
+  const n = getRefineOutwardNormal(t, shape);
+  const d = getRefineMaxBulgePx() * getRefineEndTaper(t);
+  return { x: tgt.x + n.nx * d, y: tgt.y + n.ny * d };
+}
+
+export function getRefineTipPoint(t) {
+  const nailData = app.nailData;
+  const shape = nailData.shape;
+  const tgt = getTargetAcrylicTipPoint(t, shape);
+  const n = getRefineOutwardNormal(t, shape);
+
+  const idxF = Math.max(0, Math.min(EDGE_POINTS - 1, t * (EDGE_POINTS - 1)));
+  const i0 = Math.floor(idxF);
+  const i1 = Math.min(EDGE_POINTS - 1, i0 + 1);
+  const frac = idxF - i0;
+  const extra = nailData.refineEdge[i0] * (1 - frac) + nailData.refineEdge[i1] * frac;
+  const d = getRefineMaxBulgePx() * getRefineEndTaper(t) * extra;
+
+  return { x: tgt.x + n.nx * d, y: tgt.y + n.ny * d };
+}
+
+export function getRefinePointExcess(i) {
+  const t = i / (EDGE_POINTS - 1);
+  return getRefineMaxBulgePx() * getRefineEndTaper(t) * app.nailData.refineEdge[i];
+}
+
+/* Measure where sculpted acrylic actually bulged past sidewalls/tip to drive File 2 (Refine) */
+export function buildRefineEdgeFromAcrylic() {
+  const nailData = app.nailData;
+  const shape = nailData.shape;
+  const geom = app.geom;
+  const base = createRefineEdge();
+
+  if (!layers.acrylicCanvas || layers.acrylicCanvas.width < 1 || layers.acrylicCanvas.height < 1) {
+    nailData.refineRawEdge = base.slice();
+    nailData.refineEdge = base.slice();
+    nailData.metrics.refine = 0;
+    app.fileGlint.played = false;
+    return;
+  }
+
+  try {
+    const dpr = app.dpr;
+    const acrylicCanvas = layers.acrylicCanvas;
+    const sx = Math.max(0, Math.floor(geom.boxX * dpr));
+    const sy = Math.max(0, Math.floor(geom.boxY * dpr));
+    const sw = Math.max(1, Math.min(acrylicCanvas.width - sx, Math.ceil(geom.boxW * dpr)));
+    const sh = Math.max(1, Math.min(acrylicCanvas.height - sy, Math.ceil(geom.boxH * dpr)));
+
+    const analyzeCtx = layers.analyzeCtx;
+    analyzeCtx.setTransform(1, 0, 0, 1, 0, 0);
+    analyzeCtx.clearRect(0, 0, ANALYZE_W, ANALYZE_H);
+    analyzeCtx.drawImage(acrylicCanvas, sx, sy, sw, sh, 0, 0, ANALYZE_W, ANALYZE_H);
+    const px = analyzeCtx.getImageData(0, 0, ANALYZE_W, ANALYZE_H).data;
+
+    const maxBulge = getRefineMaxBulgePx();
+    const raw = new Array(EDGE_POINTS);
+
+    for (let i = 0; i < EDGE_POINTS; i++) {
+      const t = i / (EDGE_POINTS - 1);
+      const taper = getRefineEndTaper(t);
+      if (taper < 0.05) {
+        raw[i] = 0;
+        continue;
+      }
+      const tgt = getTargetAcrylicTipPoint(t, shape);
+      const n = getRefineOutwardNormal(t, shape);
+      let measured = 0;
+
+      for (let s = 1; s <= 8; s++) {
+        const frac = s / 8;
+        const dist = maxBulge * taper * frac;
+        const wx = tgt.x + n.nx * dist;
+        const wy = tgt.y + n.ny * dist;
+        const ax = Math.round(((wx - geom.boxX) / Math.max(1, geom.boxW)) * (ANALYZE_W - 1));
+        const ay = Math.round(((wy - geom.boxY) / Math.max(1, geom.boxH)) * (ANALYZE_H - 1));
+        if (ax >= 0 && ax < ANALYZE_W && ay >= 0 && ay < ANALYZE_H) {
+          const aIdx = (ay * ANALYZE_W + ax) * 4 + 3;
+          if (px[aIdx] > 42) measured = frac;
+        }
+      }
+      raw[i] = Math.max(base[i], Math.min(1.0, measured));
+    }
+
+    const smoothed = new Array(EDGE_POINTS);
+    for (let i = 0; i < EDGE_POINTS; i++) {
+      const prev = raw[Math.max(0, i - 1)];
+      const cur = raw[i];
+      const next = raw[Math.min(EDGE_POINTS - 1, i + 1)];
+      smoothed[i] = prev * 0.22 + cur * 0.56 + next * 0.22;
+    }
+
+    nailData.refineRawEdge = smoothed.slice();
+    nailData.refineEdge = smoothed.slice();
+  } catch (err) {
+    nailData.refineRawEdge = base.slice();
+    nailData.refineEdge = base.slice();
+  }
+
+  nailData.metrics.refine = 0;
+  app.fileGlint.played = false;
+}
+
+/* Sculptable acrylic region: permits cuticle spills (for damp-brush cleanup) + slight sidewall/tip overhangs (for Refine) */
+export function traceAcrylicSculptRegion(c) {
+  const geom = app.geom;
+  const shape = app.nailData.shape;
+  const cx = geom.nailCX;
+  const hw = geom.nailW * 0.5;
+  const fingerHW = geom.fingerW * 0.5;
+  const leftEdgeX = cx - hw;
+  const rightEdgeX = cx + hw;
+  const leftSkinX = cx - fingerHW;
+  const rightSkinX = cx + fingerHW;
+  const topBoxY = geom.boxY;
+  const bedSidewallY = geom.nailTopY + geom.bedLen * 0.92;
+
+  c.beginPath();
+  c.moveTo(leftSkinX, topBoxY);
+  c.lineTo(rightSkinX, topBoxY);
+  c.lineTo(rightSkinX, bedSidewallY);
+  c.lineTo(rightEdgeX, bedSidewallY);
+
+  for (let i = EDGE_POINTS - 1; i >= 0; i--) {
+    const pt = getRefineOuterLimitPoint(i / (EDGE_POINTS - 1), shape);
+    c.lineTo(pt.x, pt.y);
+  }
+
+  c.lineTo(leftEdgeX, bedSidewallY);
+  c.lineTo(leftSkinX, bedSidewallY);
+  c.closePath();
 }
 
 /* Draggable translucent half-well plastic tip form (offsetX/Y = 0 when snapped) */
@@ -409,7 +584,9 @@ export function traceTipFormPath(c, ox = 0, oy = 0, mode = "live") {
 
   for (let i = EDGE_POINTS - 1; i >= 0; i--) {
     const t = i / (EDGE_POINTS - 1);
-    const pt = (mode === "live") ? getLiveTipPoint(t) : getTargetTipPoint(t, shape);
+    const pt = (mode === "live") ? getLiveTipPoint(t)
+             : (mode === "refine") ? getRefineTipPoint(t)
+             : getTargetTipPoint(t, shape);
     c.lineTo(pt.x + ox, pt.y + oy);
   }
   c.closePath();
@@ -434,7 +611,9 @@ export function traceNailPath(c, mode) {
 
   for (let i = EDGE_POINTS - 1; i >= 0; i--) {
     const t = i / (EDGE_POINTS - 1);
-    const pt = (mode === "live") ? getLiveTipPoint(t) : getTargetTipPoint(t, shape);
+    const pt = (mode === "live") ? getLiveTipPoint(t)
+             : (mode === "refine") ? getRefineTipPoint(t)
+             : getTargetTipPoint(t, shape);
     c.lineTo(pt.x, pt.y);
   }
   c.closePath();
@@ -641,6 +820,30 @@ export function recalcFile() {
   return prog;
 }
 
+export function recalcRefine() {
+  const nailData = app.nailData;
+  const maxBulge = getRefineMaxBulgePx();
+  let sumRaw = 0;
+  let sumCur = 0;
+
+  for (let i = 0; i < EDGE_POINTS; i++) {
+    const t = i / (EDGE_POINTS - 1);
+    const span = maxBulge * getRefineEndTaper(t);
+    if (span < 0.75) continue;
+    sumRaw += span * nailData.refineRawEdge[i];
+    sumCur += span * nailData.refineEdge[i];
+  }
+
+  const prog = sumRaw > 0 ? Math.max(0, Math.min(1, 1 - sumCur / sumRaw)) : 1;
+  nailData.metrics.refine = prog;
+  if (prog >= 0.93 && !app.fileGlint.played && getStep() === "refine") {
+    app.fileGlint.played = true;
+    app.fileGlint.active = true;
+    app.fileGlint.start = performance.now();
+  }
+  return prog;
+}
+
 export function analyzeGlue() {
   try {
     if (getStep() !== "tip") return;
@@ -740,6 +943,106 @@ export function analyzePrimer() {
     } else {
       app.targets.hasPrimer = false;
     }
+    hooks.updateUI();
+  } catch (err) {}
+}
+
+export function analyzeAcrylic(wasCleaning = false) {
+  try {
+    if (getStep() !== "acrylic") return;
+    const acrylicCanvas = layers.acrylicCanvas;
+    if (!acrylicCanvas || acrylicCanvas.width < 1 || acrylicCanvas.height < 1) return;
+
+    const geom = app.geom;
+    const dpr = app.dpr;
+    const sx = Math.max(0, Math.floor(geom.boxX * dpr));
+    const sy = Math.max(0, Math.floor(geom.boxY * dpr));
+    const sw = Math.max(1, Math.min(acrylicCanvas.width - sx, Math.ceil(geom.boxW * dpr)));
+    const sh = Math.max(1, Math.min(acrylicCanvas.height - sy, Math.ceil(geom.boxH * dpr)));
+
+    const analyzeCtx = layers.analyzeCtx;
+    analyzeCtx.setTransform(1, 0, 0, 1, 0, 0);
+    analyzeCtx.clearRect(0, 0, ANALYZE_W, ANALYZE_H);
+    analyzeCtx.drawImage(acrylicCanvas, sx, sy, sw, sh, 0, 0, ANALYZE_W, ANALYZE_H);
+
+    const px = analyzeCtx.getImageData(0, 0, ANALYZE_W, ANALYZE_H).data;
+    const prevFlooded = app.nailData.metrics.acrylicFlooded;
+
+    const total = app.nailMaskIndices.length;
+    let covered = 0;
+    const zoneMiss = [0, 0, 0];
+    const zoneX = [0, 0, 0];
+    const zoneY = [0, 0, 0];
+    const z1Cut = geom.nailTopY + geom.bedLen * 0.48;
+    const z2Cut = geom.nailTopY + geom.bedLen * 1.02;
+
+    for (let i = 0; i < total; i++) {
+      const aIdx = app.nailMaskIndices[i];
+      if (px[aIdx] > 48) {
+        covered++;
+      } else {
+        const pIdx = aIdx >> 2;
+        const gx = pIdx % ANALYZE_W;
+        const gy = Math.floor(pIdx / ANALYZE_W);
+        const wy = geom.boxY + (gy / ANALYZE_H) * geom.boxH;
+        const zone = wy < z1Cut ? 0 : (wy < z2Cut ? 1 : 2);
+        zoneMiss[zone]++;
+        zoneX[zone] += gx;
+        zoneY[zone] += gy;
+      }
+    }
+
+    app.nailData.metrics.acrylic = total > 0 ? Math.min(1, covered / total) : 0;
+
+    // Prioritize apex/seam (Zone 1), then free edge (Zone 2), then cuticle (Zone 0)
+    let bestZone = 1;
+    if (zoneMiss[2] > zoneMiss[bestZone] * 1.15) bestZone = 2;
+    if (zoneMiss[0] > zoneMiss[bestZone] * 1.15) bestZone = 0;
+
+    if (zoneMiss[bestZone] > 16) {
+      app.targets.acrylicX = geom.boxX + ((zoneX[bestZone] / zoneMiss[bestZone]) / ANALYZE_W) * geom.boxW;
+      app.targets.acrylicY = geom.boxY + ((zoneY[bestZone] / zoneMiss[bestZone]) / ANALYZE_H) * geom.boxH;
+      app.targets.hasAcrylic = true;
+    } else {
+      app.targets.hasAcrylic = false;
+    }
+
+    // Detect cuticle/upper-sidewall skin flood only (sidewall overhangs below stress points belong to Refine)
+    const cuticleCutoffY = geom.nailTopY + geom.bedLen * 0.86;
+    let floodN = 0;
+    let floodX = 0;
+    let floodY = 0;
+    for (let j = 0; j < app.skinMaskIndices.length; j++) {
+      const sIdx = app.skinMaskIndices[j];
+      if (px[sIdx] > 48) {
+        const sp = sIdx >> 2;
+        const gx = sp % ANALYZE_W;
+        const gy = Math.floor(sp / ANALYZE_W);
+        const wy = geom.boxY + (gy / ANALYZE_H) * geom.boxH;
+        if (wy < cuticleCutoffY) {
+          floodN++;
+          floodX += gx;
+          floodY += gy;
+        }
+      }
+    }
+
+    const nowFlooded = floodN >= 8;
+    app.nailData.metrics.acrylicFlooded = nowFlooded;
+
+    if (wasCleaning && prevFlooded && !nowFlooded) {
+      app.cleanGlint.active = true;
+      app.cleanGlint.start = performance.now();
+    }
+
+    if (nowFlooded) {
+      app.targets.acrylicFloodX = geom.boxX + ((floodX / floodN) / ANALYZE_W) * geom.boxW;
+      app.targets.acrylicFloodY = geom.boxY + ((floodY / floodN) / ANALYZE_H) * geom.boxH;
+      app.targets.hasAcrylicFlood = true;
+    } else {
+      app.targets.hasAcrylicFlood = false;
+    }
+
     hooks.updateUI();
   } catch (err) {}
 }
