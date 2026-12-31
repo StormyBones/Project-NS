@@ -1,5 +1,5 @@
 /* =========================================================================
-   TACTILE TOOL PHYSICS, PARTICLES & POINTER HANDLING (v1.1a4)
+   TACTILE TOOL PHYSICS, PARTICLES & POINTER HANDLING (v1.1a5)
    ========================================================================= */
 
 import {
@@ -50,6 +50,14 @@ function throttledUpdateUI() {
     app.lastUiAt = now;
     hooks.updateUI();
   }
+}
+
+/* Quick bounds check so clean center top-coat strokes skip the 4-pass skin-flood renderer */
+function mayTouchTopSkin(x, y) {
+  const geom = app.geom;
+  if (y > geom.nailTopY + geom.bedLen * 1.04) return false;
+  return y < (geom.nailTopY + geom.nailW * 0.34) ||
+         Math.abs(x - geom.nailCX) > (geom.nailW * 0.25);
 }
 
 /* =========================================================================
@@ -129,7 +137,7 @@ function applyGlue(x0, y0, x1, y1) {
   const dist = Math.hypot(dx, dy);
   const rx = geom.nailW * 0.145;
   const ry = geom.nailW * 0.090;
-  const steps = Math.max(1, Math.ceil(dist / 2.6));
+  const steps = Math.max(1, Math.ceil(dist / 4.5));
 
   glueCtx.save();
   glueCtx.setTransform(app.dpr, 0, 0, app.dpr, 0, 0);
@@ -246,7 +254,7 @@ function applyPrimer(x0, y0, x1, y1) {
   const dist = Math.hypot(dx, dy);
   const rx = geom.nailW * 0.165;
   const ry = geom.nailW * 0.115;
-  const steps = Math.max(1, Math.ceil(dist / 2.8));
+  const steps = Math.max(1, Math.ceil(dist / 4.5));
 
   primerCtx.save();
   primerCtx.setTransform(app.dpr, 0, 0, app.dpr, 0, 0);
@@ -372,7 +380,7 @@ function applyBuff(x0, y0, x1, y1) {
   const dist = Math.hypot(dx, dy);
   const rx = geom.nailW * 0.22;
   const ry = geom.nailW * 0.14;
-  const steps = Math.max(1, Math.ceil(dist / 3.0));
+  const steps = Math.max(1, Math.ceil(dist / 6.0));
 
   buffCtx.save();
   buffCtx.setTransform(app.dpr, 0, 0, app.dpr, 0, 0);
@@ -448,7 +456,7 @@ function paintOilSheen(x0, y0, x1, y1, radius, alpha) {
   const dx = x1 - x0;
   const dy = y1 - y0;
   const dist = Math.hypot(dx, dy);
-  const steps = Math.max(1, Math.ceil(dist / 3.0));
+  const steps = Math.max(1, Math.ceil(dist / 5.0));
 
   oilCtx.save();
   oilCtx.setTransform(app.dpr, 0, 0, app.dpr, 0, 0);
@@ -553,7 +561,7 @@ function stampPaddleStroke(targetCtx, x0, y0, x1, y1, fillStyle, compositeOp) {
   const stampLen = geom.nailW * 0.20;
   const topH = stampLen * 0.48;
   const botH = stampLen * 0.52;
-  const steps = Math.max(1, Math.ceil(dist / 2.2));
+  const steps = Math.max(1, Math.ceil(dist / 4.5));
   const rot = ptr.angle * 0.30;
 
   targetCtx.save();
@@ -585,6 +593,13 @@ function stampPaddleStroke(targetCtx, x0, y0, x1, y1, fillStyle, compositeOp) {
 
 function applyPolish(x0, y0, x1, y1) {
   if (app.activeTool === "top_shiny" || app.activeTool === "top_matte") {
+    if (!app.layerHas.shiny && !app.layerHas.matte) {
+      app.topFloodPending = false;
+    }
+    if (!app.topFloodPending && (mayTouchTopSkin(x0, y0) || mayTouchTopSkin(x1, y1))) {
+      app.topFloodPending = true;
+    }
+
     stampPaddleStroke(layers.wetCtx, x0, y0, x1, y1, "#ffffff", "source-over");
     app.layerHas.wet = true;
     if (app.activeTool === "top_shiny") {
@@ -612,6 +627,7 @@ function applyPolish(x0, y0, x1, y1) {
   if (now - app.lastAnalyzeAt >= ANALYZE_MS) {
     app.lastAnalyzeAt = now;
     analyzeWet(false);
+    if (getStep() === "top") app.topFloodPending = app.nailData.metrics.flooded;
   }
 }
 
@@ -660,6 +676,7 @@ function applyAcetone(x0, y0, x1, y1) {
   if (now - app.lastAnalyzeAt >= ANALYZE_MS) {
     app.lastAnalyzeAt = now;
     analyzeWet(true);
+    if (getStep() === "top") app.topFloodPending = app.nailData.metrics.flooded;
   }
 }
 
@@ -860,6 +877,9 @@ export function onPointerUp(e) {
   else if (step === "primer") analyzePrimer();
   else if (step === "buff") analyzeBuff();
   else if (step === "oil") analyzeOil();
-  else if (isPolishStep(step)) analyzeWet(app.activeTool === "clean");
+  else if (isPolishStep(step)) {
+    analyzeWet(app.activeTool === "clean");
+    if (step === "top") app.topFloodPending = app.nailData.metrics.flooded;
+  }
   else hooks.updateUI();
 }
