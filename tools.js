@@ -1,5 +1,5 @@
 /* =========================================================================
-   TACTILE TOOL PHYSICS, PARTICLES & POINTER HANDLING (v1.1a3)
+   TACTILE TOOL PHYSICS, PARTICLES & POINTER HANDLING (v1.1a4)
    ========================================================================= */
 
 import {
@@ -7,10 +7,12 @@ import {
   CUTICLE_SEGS,
   EDGE_POINTS,
   ANALYZE_MS,
+  UI_THROTTLE_MS,
   dom,
   layers,
   app,
   hooks,
+  markRenderDirty,
   getStep,
   isAcrylicMode,
   isPolishStep,
@@ -41,6 +43,14 @@ import {
 } from "./geometry.js";
 
 let glueWasDoneAtStrokeStart = false;
+
+function throttledUpdateUI() {
+  const now = performance.now();
+  if (now - app.lastUiAt >= UI_THROTTLE_MS) {
+    app.lastUiAt = now;
+    hooks.updateUI();
+  }
+}
 
 /* =========================================================================
    PARTICLES
@@ -106,7 +116,7 @@ function applyCuticlePush(x, y, dx, dy) {
       );
     }
     recalcCuticles();
-    hooks.updateUI();
+    throttledUpdateUI();
   }
 }
 
@@ -138,6 +148,7 @@ function applyGlue(x0, y0, x1, y1) {
   glueCtx.restore();
 
   app.layerHas.glue = true;
+  markRenderDirty();
 
   const now = performance.now();
   if (now - app.lastAnalyzeAt >= ANALYZE_MS) {
@@ -191,7 +202,7 @@ function moveTipDrag(pt) {
   }
 
   app.nailData.phases.tip.placed = tip.snapped;
-  hooks.updateUI();
+  throttledUpdateUI();
 }
 
 function endTipDrag() {
@@ -254,6 +265,7 @@ function applyPrimer(x0, y0, x1, y1) {
   primerCtx.restore();
 
   app.layerHas.primer = true;
+  markRenderDirty();
 
   const now = performance.now();
   if (now - app.lastAnalyzeAt >= ANALYZE_MS) {
@@ -333,6 +345,7 @@ function applyFiling(x, y, dx, dy) {
   }
 
   if (changed) {
+    markRenderDirty();
     if (Math.random() < 0.48) {
       spawnDust(
         x,
@@ -347,7 +360,7 @@ function applyFiling(x, y, dx, dy) {
       spawnGrit(x + (Math.random() - 0.5) * 14, y + (Math.random() - 0.5) * 6);
     }
     recalcFile();
-    hooks.updateUI();
+    throttledUpdateUI();
   }
 }
 
@@ -376,6 +389,8 @@ function applyBuff(x0, y0, x1, y1) {
     buffCtx.fill();
   }
   buffCtx.restore();
+
+  markRenderDirty();
 
   if (dist > 1.0 && Math.abs(x1 - geom.nailCX) < geom.nailW * 0.56 &&
       y1 > geom.nailTopY - 4 && y1 < geom.nailTopY + geom.nailLen + 8) {
@@ -463,6 +478,7 @@ function paintOilSheen(x0, y0, x1, y1, radius, alpha) {
   oilCtx.restore();
 
   app.layerHas.oil = true;
+  markRenderDirty();
 }
 
 function applyOilDrop(x, y) {
@@ -590,6 +606,8 @@ function applyPolish(x0, y0, x1, y1) {
     app.layerHas.wet = true;
   }
 
+  markRenderDirty();
+
   const now = performance.now();
   if (now - app.lastAnalyzeAt >= ANALYZE_MS) {
     app.lastAnalyzeAt = now;
@@ -632,6 +650,8 @@ function applyAcetone(x0, y0, x1, y1) {
     if (app.layerHas.shiny) eraseChiselStroke(layers.shinyCtx, x0, y0, x1, y1, rx, ry, chiselAngle, steps);
     if (app.layerHas.matte) eraseChiselStroke(layers.matteCtx, x0, y0, x1, y1, rx, ry, chiselAngle, steps);
   }
+
+  markRenderDirty();
 
   if (app.acetoneSheen.length > 26) app.acetoneSheen.shift();
   app.acetoneSheen.push({ x: x1, y: y1, r: rx * 0.95, life: 1.0 });
