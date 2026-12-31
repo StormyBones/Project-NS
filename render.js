@@ -1,5 +1,5 @@
 /* =========================================================================
-   HIGH-CRAFT SALON RENDERING, TOOL SILHOUETTES & 60FPS RENDER LOOP (v1.1a)
+   HIGH-CRAFT SALON RENDERING, TOOL SILHOUETTES & 60FPS RENDER LOOP (v1.1a3)
    ========================================================================= */
 
 import {
@@ -32,6 +32,7 @@ import {
   getTipWellMetrics,
   getTargetTipPoint,
   getLiveTipPoint,
+  getFilePointExcess,
   traceFingerPath,
   traceNaturalPlatePath,
   traceGlueZonePath,
@@ -326,7 +327,7 @@ function drawNaturalNail() {
     tempCtx.quadraticCurveTo(cx + hw * 0.36, topY + plateLen * 0.48, cx + hw * 0.22, topY + plateLen * 0.78);
     tempCtx.stroke();
 
-        tempCtx.save();
+    tempCtx.save();
     if (isAcrylicMode() && !naturalOnly) {
       tracePrimerZonePath(tempCtx);
       tempCtx.clip();
@@ -2009,7 +2010,7 @@ function drawAutoIdleGuidance(now) {
     ctx.restore();
 
     const ringY1 = Math.min(app.viewH - 36, animY - off.y);
-    drawHoldRing(tx - off.x, ringY1, now, "Hold & push up");
+    drawHoldRing(tx - off.x, ringY1, now);
     drawGuidePill(geom.nailCX, Math.min(app.viewH - 16, ringY1 + 42), "Hold handle & push up");
     ctx.restore();
     return;
@@ -2030,7 +2031,7 @@ function drawAutoIdleGuidance(now) {
       ctx.restore();
 
       const ringYg = Math.min(app.viewH - 36, gy - gOff.y);
-      drawHoldRing(sweepX - gOff.x, ringYg, now, "Brush glue");
+      drawHoldRing(sweepX - gOff.x, ringYg, now);
       drawGuidePill(geom.nailCX, Math.min(app.viewH - 16, ringYg + 40), "Brush glue on free edge");
       ctx.restore();
       return;
@@ -2053,14 +2054,14 @@ function drawAutoIdleGuidance(now) {
       ctx.lineTo(dragX + 6, baseY - 17);
       ctx.stroke();
 
-      drawHoldRing(dragX, baseY - slideUp * 0.45, now, "Drag up");
+      drawHoldRing(dragX, baseY - slideUp * 0.45, now);
       drawGuidePill(geom.nailCX, Math.min(app.viewH - 16, baseY + 42), "Drag tip onto seam");
       ctx.restore();
       return;
     }
 
     if (tipPhase.placed && !tipPhase.cured) {
-      drawGuidePill(geom.nailCX, Math.min(app.viewH - 22, geom.nailTopY + geom.nailLen + 36), "Tap Flash Cure to bond");
+      drawGuidePill(geom.nailCX, Math.min(app.viewH - 22, geom.nailTopY + geom.nailLen + Math.max(36, geom.nailW * 0.28)), "Tap Flash Cure to bond");
       ctx.restore();
       return;
     }
@@ -2082,36 +2083,51 @@ function drawAutoIdleGuidance(now) {
     ctx.restore();
 
     const ringYp = Math.min(app.viewH - 36, py - prOff.y);
-    drawHoldRing(swayX - prOff.x, ringYp, now, "Brush primer");
+    drawHoldRing(swayX - prOff.x, ringYp, now);
     drawGuidePill(geom.nailCX, Math.min(app.viewH - 16, ringYp + 40), "Prime natural nail bed");
     ctx.restore();
     return;
   }
 
   if (step === "file" && nailData.metrics.file < 0.93) {
-    let fIdx = 14;
+    let fIdx = Math.floor(EDGE_POINTS * 0.5);
     let fMax = -1;
     for (let j = 0; j < EDGE_POINTS; j++) {
-      if (nailData.edgeY[j] > fMax) { fMax = nailData.edgeY[j]; fIdx = j; }
+      const ex = getFilePointExcess(j);
+      if (ex > fMax) { fMax = ex; fIdx = j; }
     }
     const ft = fIdx / (EDGE_POINTS - 1);
     const fPt = getLiveTipPoint(ft);
-    const fx = fPt.x;
-    const fy = fPt.y;
-    const sweepX = fx + Math.sin(now * 0.006) * 20;
+    const acrylic = isAcrylicMode();
+
+    let fAng = 0;
+    if (acrylic) {
+      const p0 = getLiveTipPoint(Math.max(0, fIdx - 2) / (EDGE_POINTS - 1));
+      const p1 = getLiveTipPoint(Math.min(EDGE_POINTS - 1, fIdx + 2) / (EDGE_POINTS - 1));
+      fAng = Math.max(-1.38, Math.min(1.38, Math.atan2(p1.y - p0.y, p1.x - p0.x)));
+    }
+
+    const slide = Math.sin(now * 0.006) * 18;
+    const sweepX = fPt.x + Math.cos(fAng) * slide;
+    const sweepY = fPt.y + Math.sin(fAng) * slide;
     const fOff = getToolOffset();
 
     ctx.save();
     ctx.globalAlpha = app.idleAlpha * 0.48;
-    ctx.translate(sweepX, fy + 6);
+    ctx.translate(sweepX, sweepY + (acrylic ? 0 : 6));
+    ctx.rotate(fAng);
     ctx.fillStyle = "#7D6961";
     roundRectPath(ctx, -44, -7, 88, 14, 7);
     ctx.fill();
     ctx.restore();
 
-    const ringY2 = Math.min(app.viewH - 36, fy - fOff.y);
-    drawHoldRing(sweepX - fOff.x, ringY2, now, "Hold");
-    drawGuidePill(geom.nailCX, Math.min(app.viewH - 16, ringY2 + 40), "Sweep across edge");
+    const ringY2 = Math.min(app.viewH - 36, sweepY - fOff.y);
+    drawHoldRing(sweepX - fOff.x, ringY2, now);
+    drawGuidePill(
+      geom.nailCX,
+      Math.min(app.viewH - 16, ringY2 + 40),
+      acrylic ? "File sides & tip to shape" : "Sweep across edge"
+    );
     ctx.restore();
     return;
   }
@@ -2129,7 +2145,7 @@ function drawAutoIdleGuidance(now) {
     ctx.restore();
 
     const ringYb = Math.min(app.viewH - 36, by - bOff.y);
-    drawHoldRing(rubX - bOff.x, ringYb, now, "Hold & rub");
+    drawHoldRing(rubX - bOff.x, ringYb, now);
     drawGuidePill(geom.nailCX, Math.min(app.viewH - 16, ringYb + 40), "Rub to matte finish");
     ctx.restore();
     return;
@@ -2138,19 +2154,23 @@ function drawAutoIdleGuidance(now) {
   if (step === "oil" && nailData.metrics.oil < 0.85) {
     const oOff = getToolOffset();
     if (app.activeTool === "oil_dropper") {
-      const ox = targets.hasOil ? targets.oilX : geom.nailCX;
-      const oy = targets.hasOil ? targets.oilY : (geom.nailTopY - 8);
-      const bobY = oy + Math.sin(now * 0.006) * 4;
+      if (nailData.oilBeads.length >= 16) {
+        drawGuidePill(geom.nailCX, Math.min(app.viewH - 22, geom.nailTopY + geom.nailLen + 36), "Tap Massage to rub oil in");
+      } else {
+        const ox = targets.hasOil ? targets.oilX : geom.nailCX;
+        const oy = targets.hasOil ? targets.oilY : (geom.nailTopY - 8);
+        const bobY = oy + Math.sin(now * 0.006) * 4;
 
-      ctx.save();
-      ctx.globalAlpha = app.idleAlpha * 0.62;
-      ctx.translate(ox, bobY);
-      drawOilDropperSilhouette(ctx, Math.abs(oOff.y));
-      ctx.restore();
+        ctx.save();
+        ctx.globalAlpha = app.idleAlpha * 0.62;
+        ctx.translate(ox, bobY);
+        drawOilDropperSilhouette(ctx, Math.abs(oOff.y));
+        ctx.restore();
 
-      const ringYo = Math.min(app.viewH - 36, bobY - oOff.y);
-      drawHoldRing(ox - oOff.x, ringYo, now, "Tap / drag");
-      drawGuidePill(geom.nailCX, Math.min(app.viewH - 16, ringYo + 40), "Tap/drag to drop oil");
+        const ringYo = Math.min(app.viewH - 36, bobY - oOff.y);
+        drawHoldRing(ox - oOff.x, ringYo, now);
+        drawGuidePill(geom.nailCX, Math.min(app.viewH - 16, ringYo + 40), "Tap/drag to drop oil");
+      }
     } else {
       const mx = targets.hasOil ? targets.oilX : geom.nailCX;
       const my = targets.hasOil ? targets.oilY : (geom.nailTopY - 6);
@@ -2164,7 +2184,7 @@ function drawAutoIdleGuidance(now) {
       ctx.restore();
 
       const ringYm = Math.min(app.viewH - 36, circY - oOff.y);
-      drawHoldRing(circX - oOff.x, ringYm, now, "Rub");
+      drawHoldRing(circX - oOff.x, ringYm, now);
       drawGuidePill(geom.nailCX, Math.min(app.viewH - 16, ringYm + 40), "Rub along cuticle");
     }
     ctx.restore();
@@ -2184,7 +2204,7 @@ function drawAutoIdleGuidance(now) {
     ctx.restore();
 
     const ringY3 = Math.min(app.viewH - 36, cy - cOff.y);
-    drawHoldRing(wipeX - cOff.x, ringY3, now, "Hold");
+    drawHoldRing(wipeX - cOff.x, ringY3, now);
     drawGuidePill(geom.nailCX, Math.min(app.viewH - 16, ringY3 + 40), "Wipe flooded edge");
     ctx.restore();
     return;
@@ -2228,7 +2248,7 @@ function drawAutoIdleGuidance(now) {
       ctx.restore();
 
       const ringY4 = Math.min(app.viewH - 36, curY - pOff.y);
-      drawHoldRing(lx - pOff.x, ringY4, now, "Hold cap");
+      drawHoldRing(lx - pOff.x, ringY4, now);
       drawGuidePill(geom.nailCX, Math.min(app.viewH - 16, ringY4 + 40), "Hold cap & pull down");
     }
   }
@@ -2276,7 +2296,7 @@ function drawLiveTool(now) {
 
   if (app.activeTool === "file") {
     ctx.translate(tx, ty);
-    ctx.rotate(ptr.angle * 0.55);
+    ctx.rotate(isAcrylicMode() ? ptr.angle : (ptr.angle * 0.55));
     ctx.fillStyle = "#7D6961";
     roundRectPath(ctx, -56, -9, 112, 18, 9);
     ctx.fill();
