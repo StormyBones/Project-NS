@@ -1,17 +1,20 @@
 /* =========================================================================
-   INLINE SVG DOCK ICONS, MODE/LENGTH BAR, STEP STRIP & BOTTOM DOCK (v1.1a)
+   INLINE SVG DOCK ICONS, MODE/LENGTH BAR, STEP STRIP & BOTTOM DOCK (v1.1b)
    ========================================================================= */
 
 import {
   POLISHES,
+  ACRYLIC_POWDERS,
   BASE_COAT,
   TOP_COATS,
   LENGTHS,
   SHAPES_BY_MODE,
+  getPowderById,
   dom,
   app,
   hooks,
   isAcrylicMode,
+  getSteps,
   getStepLabels,
   getStep,
   isModeLocked,
@@ -26,7 +29,8 @@ import {
 
 import {
   recalcCuticles,
-  recalcFile
+  recalcFile,
+  recalcRefine
 } from "./geometry.js";
 
 let renderedStripMode = null;
@@ -118,6 +122,31 @@ function svgPrimerBottle() {
       '<rect x="5.2" y="13.2" width="17.6" height="18.2" rx="4.8" fill="#EFE7F4" stroke="#8F78A0" stroke-width="1.05"/>' +
       '<rect x="7.4" y="15.4" width="3.6" height="13.4" rx="1.8" fill="#FFFFFF" fill-opacity="0.72"/>' +
       '<circle cx="15.6" cy="22.4" r="3.1" fill="#C9B2DA" fill-opacity="0.82"/>' +
+    '</svg>'
+  );
+}
+
+function svgPowderPot(powder) {
+  const isClear = powder.id === "clear";
+  return (
+    '<svg viewBox="0 0 32 34" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+      '<rect x="4.5" y="13.2" width="23" height="16.4" rx="5.2" fill="#FAF6F2" stroke="#9F8B80" stroke-width="1.05"/>' +
+      '<ellipse cx="16" cy="13.6" rx="11.5" ry="4.6" fill="#E6DBD4" stroke="#9F8B80" stroke-width="1.0"/>' +
+      '<ellipse cx="16" cy="13.8" rx="9.2" ry="3.3" fill="' + powder.powderHex + '"/>' +
+      '<path d="M9.0 13.8 Q16 10.6 23.0 13.8 Q16 16.4 9.0 13.8 Z" fill="' + powder.hex + '" fill-opacity="' + (isClear ? '0.65' : '0.92') + '"/>' +
+      '<rect x="7.4" y="19.6" width="17.2" height="5.4" rx="2.0" fill="' + powder.hex + '" fill-opacity="' + (isClear ? '0.52' : '0.88') + '" stroke="rgba(128,96,86,0.22)" stroke-width="0.6"/>' +
+      '<path d="M7.6 18.0 L7.6 27.2" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-opacity="0.65"/>' +
+    '</svg>'
+  );
+}
+
+function svgSkipToTop() {
+  return (
+    '<svg viewBox="0 0 28 34" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+      '<circle cx="14" cy="17" r="10.2" fill="#EFF7FC" stroke="#6E99B6" stroke-width="1.15"/>' +
+      '<path d="M10.2 12.6 L15.6 17 L10.2 21.4 Z" fill="#4D7E9F"/>' +
+      '<path d="M15.8 12.6 L21.2 17 L15.8 21.4 Z" fill="#4D7E9F"/>' +
+      '<path d="M21.0 9.0 L21.6 10.6 L23.2 11.2 L21.6 11.8 L21.0 13.4 L20.4 11.8 L18.8 11.2 L20.4 10.6 Z" fill="#E6AE40"/>' +
     '</svg>'
   );
 }
@@ -326,22 +355,6 @@ export function buildDock() {
     return;
   }
 
-  if (step === "primer") {
-    dockRow.className = "dock-row";
-    const primerCard = document.createElement("button");
-    primerCard.type = "button";
-    primerCard.className = "tool-card";
-    primerCard.innerHTML =
-      svgPrimerBottle() +
-      '<span class="tool-card-text">' +
-        '<span class="tool-card-title">Bond Primer</span>' +
-        '<span class="tool-card-sub">Brush exposed natural nail bed</span>' +
-      '</span>';
-    dockRow.appendChild(primerCard);
-    updateUI();
-    return;
-  }
-
   if (step === "file") {
     const isAcrylic = isAcrylicMode();
     dockRow.className = isAcrylic ? "dock-row scrollable" : "dock-row";
@@ -396,6 +409,83 @@ export function buildDock() {
     return;
   }
 
+  if (step === "primer") {
+    dockRow.className = "dock-row";
+    const primerCard = document.createElement("button");
+    primerCard.type = "button";
+    primerCard.className = "tool-card";
+    primerCard.innerHTML =
+      svgPrimerBottle() +
+      '<span class="tool-card-text">' +
+        '<span class="tool-card-title">Bond Primer</span>' +
+        '<span class="tool-card-sub">Brush exposed natural nail bed</span>' +
+      '</span>';
+    dockRow.appendChild(primerCard);
+    updateUI();
+    return;
+  }
+
+  if (step === "acrylic") {
+    dockRow.className = "dock-row scrollable";
+
+    const cleanBtn = document.createElement("button");
+    cleanBtn.type = "button";
+    cleanBtn.id = "cleanBtn";
+    cleanBtn.className = "dock-btn" + (app.activeTool === "clean" ? " active" : "");
+    cleanBtn.innerHTML = svgCleanBrush() + "<span>Clean</span>";
+    cleanBtn.addEventListener("click", () => {
+      if (isBusy()) return;
+      app.activeTool = "clean";
+      resetIdle(300);
+      buildDock();
+    });
+    dockRow.appendChild(cleanBtn);
+
+    const shortLabels = {
+      clear: "Clear",
+      cover_pink: "Pink",
+      soft_nude: "Nude",
+      milky_white: "Milky"
+    };
+
+    for (let i = 0; i < ACRYLIC_POWDERS.length; i++) {
+      const pow = ACRYLIC_POWDERS[i];
+      const pBtn = document.createElement("button");
+      pBtn.type = "button";
+      const sel = app.activeTool === "kolinsky" && app.activePowder.id === pow.id;
+      pBtn.className = "dock-btn" + (sel ? " active" : "");
+      pBtn.innerHTML = svgPowderPot(pow) + "<span>" + (shortLabels[pow.id] || pow.name) + "</span>";
+      pBtn.addEventListener("click", () => {
+        if (isBusy()) return;
+        app.activeTool = "kolinsky";
+        app.activePowder = pow;
+        app.nailData.acrylicPowder = pow.id;
+        resetIdle(300);
+        buildDock();
+      });
+      dockRow.appendChild(pBtn);
+    }
+
+    updateUI();
+    return;
+  }
+
+  if (step === "refine") {
+    dockRow.className = "dock-row";
+    const refineCard = document.createElement("button");
+    refineCard.type = "button";
+    refineCard.className = "tool-card";
+    refineCard.innerHTML =
+      svgEmery() +
+      '<span class="tool-card-text">' +
+        '<span class="tool-card-title">Refine File</span>' +
+        '<span class="tool-card-sub">Crisp acrylic sidewalls &amp; tip</span>' +
+      '</span>';
+    dockRow.appendChild(refineCard);
+    updateUI();
+    return;
+  }
+
   if (step === "buff") {
     dockRow.className = "dock-row";
     const buffCard = document.createElement("button");
@@ -405,7 +495,7 @@ export function buildDock() {
       svgBufferBlock() +
       '<span class="tool-card-text">' +
         '<span class="tool-card-title">Foam Buffer</span>' +
-        '<span class="tool-card-sub">Rub to smooth ridges &amp; shine</span>' +
+        '<span class="tool-card-sub">' + (isAcrylicMode() ? "Smooth sculpted acrylic surface" : "Rub to smooth ridges &amp; shine") + '</span>' +
       '</span>';
     dockRow.appendChild(buffCard);
     updateUI();
@@ -444,6 +534,22 @@ export function buildDock() {
 
   if (step === "coat1" || step === "coat2") {
     dockRow.className = "dock-row scrollable";
+
+    // Pure acrylic sets: one-tap Skip to Top Coat sits right before the color pots
+    if (step === "coat1" && isAcrylicMode()) {
+      const skipBtn = document.createElement("button");
+      skipBtn.type = "button";
+      skipBtn.id = "skipTopBtn";
+      skipBtn.className = "dock-btn";
+      skipBtn.innerHTML = svgSkipToTop() + "<span>Skip → Top</span>";
+      skipBtn.style.display = app.layerHas.wet ? "none" : "";
+      skipBtn.addEventListener("click", () => {
+        if (isBusy() || app.layerHas.wet) return;
+        hooks.skipToTopCoat();
+      });
+      dockRow.appendChild(skipBtn);
+    }
+
     const cBtn = document.createElement("button");
     cBtn.type = "button";
     cBtn.id = "cleanBtn";
@@ -584,13 +690,17 @@ export function updateUI() {
   const idx = nailData.stepIndex;
   const step = getStep();
   const busy = isBusy();
+  const steps = getSteps();
   const labels = getStepLabels();
 
   for (let i = 0; i < dom.stepPills.length; i++) {
     const el = dom.stepPills[i];
+    const stepKey = steps[i];
+    const isSkipped = (stepKey === "coat1" && nailData.phases.coat1.skipped) ||
+                      (stepKey === "coat2" && nailData.phases.coat2.skipped);
     if (idx > i) {
       el.className = "step-pill done";
-      el.textContent = "✓ " + labels[i];
+      el.textContent = (isSkipped ? "– " : "✓ ") + labels[i];
     } else if (idx === i) {
       el.className = "step-pill active";
       el.textContent = labels[i];
@@ -665,22 +775,6 @@ export function updateUI() {
     return;
   }
 
-  if (step === "primer") {
-    const pp = nailData.metrics.primer;
-    const pReady = pp >= 0.85 && !busy;
-    dom.pillDot.style.backgroundColor = "#c6b2d6";
-    dom.pillLabel.textContent = "Bond Primer";
-    dom.progressText.textContent = Math.min(100, Math.round(pp * 100)) + "% primed";
-    dom.barFill.style.width = Math.min(100, (pp / 0.85) * 100) + "%";
-    dom.barFill.className = "bar-fill" + (pReady ? " met" : "");
-    dom.badgeChip.className = pReady ? "badge-chip ready" : "badge-chip";
-    dom.badgeChip.textContent = pReady ? "Ready!" : "";
-    dom.nextBtn.textContent = "Next: File →";
-    dom.nextBtn.disabled = !pReady;
-    dom.nextBtn.classList.toggle("unlocked", pReady);
-    return;
-  }
-
   if (step === "file") {
     const fp = recalcFile();
     const fReady = fp >= 0.93 && !busy;
@@ -694,15 +788,105 @@ export function updateUI() {
     }
 
     dom.pillDot.style.backgroundColor = "#8a6159";
-    dom.pillLabel.textContent = "File • " + modePrefix + capFirst(nailData.shape);
+    dom.pillLabel.textContent = (isAcrylicMode() ? "Shape • " : "File • ") + modePrefix + capFirst(nailData.shape);
     dom.progressText.textContent = Math.min(100, Math.round(fp * 100)) + "% shaped";
     dom.barFill.style.width = Math.min(100, (fp / 0.93) * 100) + "%";
     dom.barFill.className = "bar-fill" + (fReady ? " met" : "");
     dom.badgeChip.className = fReady ? "badge-chip ready" : "badge-chip";
     dom.badgeChip.textContent = fReady ? "Ready!" : "";
-    dom.nextBtn.textContent = "Next: Buff →";
+    dom.nextBtn.textContent = isAcrylicMode() ? "Next: Primer →" : "Next: Buff →";
     dom.nextBtn.disabled = !fReady;
     dom.nextBtn.classList.toggle("unlocked", fReady);
+    return;
+  }
+
+  if (step === "primer") {
+    const pp = nailData.metrics.primer;
+    const pReady = pp >= 0.85 && !busy;
+    dom.pillDot.style.backgroundColor = "#c6b2d6";
+    dom.pillLabel.textContent = "Bond Primer";
+    dom.progressText.textContent = Math.min(100, Math.round(pp * 100)) + "% primed";
+    dom.barFill.style.width = Math.min(100, (pp / 0.85) * 100) + "%";
+    dom.barFill.className = "bar-fill" + (pReady ? " met" : "");
+    dom.badgeChip.className = pReady ? "badge-chip ready" : "badge-chip";
+    dom.badgeChip.textContent = pReady ? "Ready!" : "";
+    dom.nextBtn.textContent = "Next: Acrylic →";
+    dom.nextBtn.disabled = !pReady;
+    dom.nextBtn.classList.toggle("unlocked", pReady);
+    return;
+  }
+
+  if (step === "acrylic") {
+    const ap = nailData.metrics.acrylic;
+    const flooded = nailData.metrics.acrylicFlooded;
+    const aReady = ap >= 0.90 && !flooded && !busy;
+    const ac = app.acrylic;
+
+    if (app.activeTool === "clean") {
+      dom.pillDot.style.backgroundColor = "#5ba5c6";
+      dom.pillLabel.textContent = "Cuticle Cleanup";
+    } else {
+      dom.pillDot.style.backgroundColor = app.activePowder.hex;
+      dom.pillLabel.textContent = "Acrylic • " + app.activePowder.name;
+    }
+
+    dom.progressText.textContent = Math.min(100, Math.round(ap * 100)) + "% sculpted";
+    dom.barFill.style.width = Math.min(100, (ap / 0.90) * 100) + "%";
+
+    if (ap >= 0.90 && flooded) {
+      dom.barFill.className = "bar-fill warn";
+      dom.badgeChip.className = "badge-chip warn";
+      dom.badgeChip.textContent = "Clean cuticle";
+    } else if (aReady) {
+      dom.barFill.className = "bar-fill met";
+      dom.badgeChip.className = "badge-chip ready";
+      dom.badgeChip.textContent = "Ready!";
+    } else if (flooded) {
+      dom.barFill.className = "bar-fill";
+      dom.badgeChip.className = "badge-chip warn";
+      dom.badgeChip.textContent = "Cuticle spill";
+    } else if (ac.beadSize > 0.05) {
+      dom.barFill.className = "bar-fill";
+      dom.badgeChip.className = "badge-chip gold";
+      dom.badgeChip.textContent = "Place bead";
+    } else if (ac.liveBead && ac.liveBead.volume > 0.06) {
+      dom.barFill.className = "bar-fill";
+      dom.badgeChip.className = "badge-chip gold";
+      dom.badgeChip.textContent = "Pat & pull";
+    } else if (ac.monomerLevel < 0.22) {
+      dom.barFill.className = "bar-fill";
+      dom.badgeChip.className = "badge-chip gold";
+      dom.badgeChip.textContent = "Tap monomer";
+    } else {
+      dom.barFill.className = "bar-fill";
+      dom.badgeChip.className = "badge-chip gold";
+      dom.badgeChip.textContent = "Hold powder";
+    }
+
+    const cBtn = document.getElementById("cleanBtn");
+    if (cBtn) {
+      cBtn.classList.toggle("clean-pulse", ap >= 0.90 && flooded && app.activeTool !== "clean");
+    }
+
+    dom.nextBtn.textContent = "Set Acrylic →";
+    dom.nextBtn.disabled = !aReady;
+    dom.nextBtn.classList.toggle("unlocked", aReady);
+    return;
+  }
+
+  if (step === "refine") {
+    const rp = recalcRefine();
+    const rReady = rp >= 0.93 && !busy;
+    dom.pillDot.style.backgroundColor = "#8a6159";
+    dom.pillLabel.textContent = "Refine • " + modePrefix + capFirst(nailData.shape);
+    dom.progressText.textContent = Math.min(100, Math.round(rp * 100)) + "% refined";
+    dom.barFill.style.width = Math.min(100, (rp / 0.93) * 100) + "%";
+    dom.barFill.className = "bar-fill" + (rReady ? " met" : "");
+    dom.badgeChip.className = rReady ? "badge-chip ready" : "badge-chip";
+    dom.badgeChip.textContent = rReady ? "Ready!" : "";
+    dom.nextBtn.textContent = "Next: Buff →";
+    dom.nextBtn.disabled = !rReady;
+    dom.nextBtn.classList.toggle("unlocked", rReady);
     return;
   }
 
@@ -758,7 +942,10 @@ export function updateUI() {
 
   if (step === "complete") {
     const finLabel = nailData.phases.top.finish === "matte" ? "Matte" : (nailData.phases.top.finish === "mixed" ? "Custom" : "Gloss");
-    dom.pillDot.style.backgroundColor = app.activePolish.hex;
+    const dotHex = (isAcrylicMode() && nailData.phases.coat1.skipped)
+      ? getPowderById(nailData.phases.acrylic.powderId || nailData.acrylicPowder).hex
+      : app.activePolish.hex;
+    dom.pillDot.style.backgroundColor = dotHex;
     dom.pillLabel.textContent = finLabel + " • " + modePrefix + capFirst(nailData.shape);
     dom.progressText.textContent = "100% salon finish";
     dom.barFill.style.width = "100%";
@@ -775,6 +962,11 @@ export function updateUI() {
   const cov = nailData.metrics.coverage;
   const flooded = nailData.metrics.flooded;
   const ready = cov >= target && !flooded && !busy;
+
+  if (step === "coat1" && isAcrylicMode()) {
+    const skipBtn = document.getElementById("skipTopBtn");
+    if (skipBtn) skipBtn.style.display = app.layerHas.wet ? "none" : "";
+  }
 
   if (app.activeTool === "clean") {
     dom.pillDot.style.backgroundColor = "#5ba5c6";
