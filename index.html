@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>Single Nail Studio v1.1b2</title>
-  <link rel="stylesheet" href="./styles.css?v=1.1b2" />
+  <title>Single Nail Studio v1.1b3</title>
+  <link rel="stylesheet" href="./styles.css?v=1.1b3" />
 </head>
 <body>
   <div id="appRoot">
@@ -12,7 +12,7 @@
     <header id="studioHeader">
       <div class="header-top">
         <div class="title-group">
-          <span class="app-title">Single Nail Studio v1.1b2</span>
+          <span class="app-title">Single Nail Studio v1.1b3</span>
           <span class="status-pill" id="statusPill">
             <span class="pill-dot" id="pillDot"></span>
             <span id="pillLabel">Cuticle Pusher</span>
@@ -89,16 +89,16 @@
       <script type="importmap">
   {
     "imports": {
-      "./state.js": "./state.js?v=1.1b2",
-      "./geometry.js": "./geometry.js?v=1.1b2",
-      "./tools.js": "./tools.js?v=1.1b2",
-      "./ui.js": "./ui.js?v=1.1b2",
-      "./render.js": "./render.js?v=1.1b2"
+      "./state.js": "./state.js?v=1.1b3",
+      "./geometry.js": "./geometry.js?v=1.1b3",
+      "./tools.js": "./tools.js?v=1.1b3",
+      "./ui.js": "./ui.js?v=1.1b3",
+      "./render.js": "./render.js?v=1.1b3"
     }
   }
   </script>
   <script type="module">
-    import("./main.js?v=1.1b2").catch((err) => {
+    import("./main.js?v=1.1b3").catch((err) => {
       const t = document.getElementById("stageToast");
       if (t) {
         t.textContent = "Load error: " + (err && err.message ? err.message : err);
