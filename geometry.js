@@ -1,5 +1,5 @@
 /* =========================================================================
-   2-ZONE TAPERED NAIL GEOMETRY, ACRYLIC OVERHANG & PIXEL ANALYZERS (v1.1b2)
+   2-ZONE TAPERED NAIL GEOMETRY, GUIDED ACRYLIC ZONES & ANALYZERS (v1.1b3)
    ========================================================================= */
 
 import {
@@ -9,14 +9,20 @@ import {
   EDGE_POINTS,
   ANALYZE_W,
   ANALYZE_H,
+  ZONE_COMPLETE_TARGET,
   createCuticleBaseline,
   createRefineEdge,
+  getPowderById,
+  getAcrylicZones,
   layers,
   app,
   hooks,
+  markRenderDirty,
   getStep,
   isPolishStep,
-  isAcrylicMode
+  isAcrylicMode,
+  showToast,
+  hideToast
 } from "./state.js";
 
 export function computeGeometry() {
@@ -102,6 +108,73 @@ export function getTipWellMetrics() {
     ctrlY: geom.seamY + geom.nailW * 0.11,
     midY:  geom.seamY + geom.nailW * 0.03
   };
+}
+
+/* =========================================================================
+   GUIDED ACRYLIC SCULPTING ZONES (2 ON S, 3 ON M/L, 4 ON XL)
+   ========================================================================= */
+export function getAcrylicZoneBounds(zoneIndex) {
+  const zones = getAcrylicZones();
+  const idx = Math.max(0, Math.min(zones.length - 1, zoneIndex || 0));
+  const z = zones[idx];
+  const topY = app.geom.nailTopY;
+  const len = app.geom.nailLen;
+  const yTop = topY + z.y0 * len;
+  const yBot = topY + z.y1 * len;
+  return {
+    index: idx,
+    id: z.id,
+    name: z.name,
+    shortName: z.shortName,
+    y0: z.y0,
+    y1: z.y1,
+    yTop,
+    yBot,
+    yMid: (yTop + yBot) * 0.5
+  };
+}
+
+export function getAcrylicZoneDropPoint(zoneIndex) {
+  const b = getAcrylicZoneBounds(zoneIndex);
+  const span = b.yBot - b.yTop;
+  let frac = 0.46;
+  if (b.id === "cuticle") frac = 0.56;
+  else if (b.id === "tip" || b.id === "edge" || b.id === "lower") frac = 0.40;
+  return {
+    x: app.geom.nailCX,
+    y: b.yTop + span * frac
+  };
+}
+
+/* Clips canvas strictly to the inner nail silhouette intersected with a zone band */
+export function clipToAcrylicZone(c, zoneIndex, padY = 0) {
+  const geom = app.geom;
+  const b = getAcrylicZoneBounds(zoneIndex);
+  traceNailPath(c, "target");
+  c.clip();
+  c.beginPath();
+  c.rect(geom.boxX - 4, b.yTop - padY, geom.boxW + 8, (b.yBot - b.yTop) + padY * 2);
+  c.clip();
+}
+
+/* Self-levels tiny inner pinholes inside a completed zone while leaving outer overhangs intact for Refine */
+export function autoLevelAcrylicZone(zoneIndex, powderId) {
+  const acrylicCtx = layers.acrylicCtx;
+  const geom = app.geom;
+  const powder = getPowderById(powderId || app.nailData.acrylicPowder || app.activePowder.id);
+  const rgb = powder.rgb;
+  const isClear = (powder.id === "clear");
+  const fillAlpha = isClear ? 0.42 : 0.84;
+
+  acrylicCtx.save();
+  acrylicCtx.setTransform(app.dpr, 0, 0, app.dpr, 0, 0);
+  clipToAcrylicZone(acrylicCtx, zoneIndex, 4);
+  acrylicCtx.fillStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + fillAlpha.toFixed(2) + ")";
+  acrylicCtx.fillRect(geom.boxX, geom.boxY, geom.boxW, geom.boxH);
+  acrylicCtx.restore();
+
+  app.layerHas.acrylic = true;
+  markRenderDirty();
 }
 
 /* Shared natural-sized finger silhouette anchored to bedLen (never stretches with acrylics) */
@@ -510,6 +583,15 @@ export function buildRefineEdgeFromAcrylic() {
   const geom = app.geom;
   const base = createRefineEdge();
 
+  // Subtle organic phase offset so natural minimum roughness varies slightly each set
+  const phaseA = Math.random() * Math.PI * 2;
+  const phaseB = Math.random() * Math.PI * 2;
+  for (let k = 0; k < EDGE_POINTS; k++) {
+    const t = k / (EDGE_POINTS - 1);
+    const jitter = 0.06 * Math.sin(t * Math.PI * 6.0 + phaseA) + 0.05 * Math.cos(t * Math.PI * 9.5 + phaseB);
+    base[k] = Math.max(0.18, Math.min(0.48, base[k] + jitter));
+  }
+
   if (!layers.acrylicCanvas || layers.acrylicCanvas.width < 1 || layers.acrylicCanvas.height < 1) {
     nailData.refineRawEdge = base.slice();
     nailData.refineEdge = base.slice();
@@ -769,10 +851,14 @@ export function buildMasks() {
     maskCtx.restore();
     const oilRingPx = maskCtx.getImageData(0, 0, ANALYZE_W, ANALYZE_H).data;
 
-    // 5. Acrylic tip glue zone (lower third of natural nail plate)
+    // 5. Acrylic tip glue zone (lower third of natural nail plate) & Bond primer zone
     let gluePx = null;
     let primerPx = null;
-    if (isAcrylicMode()) {
+    const acrylicMode = isAcrylicMode();
+    const zones = acrylicMode ? getAcrylicZones() : [];
+    app.acrylicZoneMaskIndices = zones.map(() => []);
+
+    if (acrylicMode) {
       maskCtx.clearRect(0, 0, ANALYZE_W, ANALYZE_H);
       maskCtx.save();
       maskCtx.scale(sx, sy);
@@ -783,7 +869,6 @@ export function buildMasks() {
       maskCtx.restore();
       gluePx = maskCtx.getImageData(0, 0, ANALYZE_W, ANALYZE_H).data;
 
-      // 6. Bond primer zone (exposed natural bed above tip seam)
       maskCtx.clearRect(0, 0, ANALYZE_W, ANALYZE_H);
       maskCtx.save();
       maskCtx.scale(sx, sy);
@@ -805,6 +890,19 @@ export function buildMasks() {
       const aIdx = p * 4 + 3;
       if (innerPx[aIdx] > 128) {
         app.nailMaskIndices.push(aIdx);
+        if (acrylicMode && zones.length > 0) {
+          const gy = Math.floor(p / ANALYZE_W);
+          const wy = geom.boxY + (gy / ANALYZE_H) * geom.boxH;
+          const normY = Math.max(0, Math.min(1, (wy - geom.nailTopY) / Math.max(1, geom.nailLen)));
+          let assigned = zones.length - 1;
+          for (let z = 0; z < zones.length; z++) {
+            if (normY >= zones[z].y0 && normY <= zones[z].y1) {
+              assigned = z;
+              break;
+            }
+          }
+          app.acrylicZoneMaskIndices[assigned].push(aIdx);
+        }
       } else if (fingerPx[aIdx] > 128) {
         if (dilatedPx[aIdx] < 64) app.skinMaskIndices.push(aIdx);
         if (oilRingPx[aIdx] > 128) app.cuticleBorderMaskIndices.push(aIdx);
@@ -1009,46 +1107,7 @@ export function analyzeAcrylic(wasCleaning = false) {
     const px = analyzeCtx.getImageData(0, 0, ANALYZE_W, ANALYZE_H).data;
     const prevFlooded = app.nailData.metrics.acrylicFlooded;
 
-    const total = app.nailMaskIndices.length;
-    let covered = 0;
-    const zoneMiss = [0, 0, 0];
-    const zoneX = [0, 0, 0];
-    const zoneY = [0, 0, 0];
-    const z1Cut = geom.nailTopY + geom.bedLen * 0.48;
-    const z2Cut = geom.nailTopY + geom.bedLen * 1.02;
-
-    for (let i = 0; i < total; i++) {
-      const aIdx = app.nailMaskIndices[i];
-      if (px[aIdx] > 36) {
-        covered++;
-      } else {
-        const pIdx = aIdx >> 2;
-        const gx = pIdx % ANALYZE_W;
-        const gy = Math.floor(pIdx / ANALYZE_W);
-        const wy = geom.boxY + (gy / ANALYZE_H) * geom.boxH;
-        const zone = wy < z1Cut ? 0 : (wy < z2Cut ? 1 : 2);
-        zoneMiss[zone]++;
-        zoneX[zone] += gx;
-        zoneY[zone] += gy;
-      }
-    }
-
-    app.nailData.metrics.acrylic = total > 0 ? Math.min(1, covered / total) : 0;
-
-    // Prioritize apex/seam (Zone 1), then free edge (Zone 2), then cuticle (Zone 0)
-    let bestZone = 1;
-    if (zoneMiss[2] > zoneMiss[bestZone] * 1.15) bestZone = 2;
-    if (zoneMiss[0] > zoneMiss[bestZone] * 1.15) bestZone = 0;
-
-    if (zoneMiss[bestZone] > 16) {
-      app.targets.acrylicX = geom.boxX + ((zoneX[bestZone] / zoneMiss[bestZone]) / ANALYZE_W) * geom.boxW;
-      app.targets.acrylicY = geom.boxY + ((zoneY[bestZone] / zoneMiss[bestZone]) / ANALYZE_H) * geom.boxH;
-      app.targets.hasAcrylic = true;
-    } else {
-      app.targets.hasAcrylic = false;
-    }
-
-    // Detect cuticle/upper-sidewall skin flood only (sidewall overhangs below stress points belong to Refine)
+    // 1. Cuticle/upper-sidewall skin flood check (sidewall overhangs below stress points belong to Refine)
     const cuticleCutoffY = geom.nailTopY + geom.bedLen * 0.86;
     let floodN = 0;
     let floodX = 0;
@@ -1082,6 +1141,114 @@ export function analyzeAcrylic(wasCleaning = false) {
       app.targets.hasAcrylicFlood = true;
     } else {
       app.targets.hasAcrylicFlood = false;
+    }
+
+    // 2. Per-zone coverage + active zone auto-level handoff
+    const zones = getAcrylicZones();
+    const ac = app.acrylic;
+    ac.zoneCount = zones.length;
+    if (!Array.isArray(ac.zonesDone) || ac.zonesDone.length !== zones.length) {
+      ac.zonesDone = zones.map(() => false);
+      ac.activeZone = 0;
+    }
+
+    const zoneCovs = new Array(zones.length).fill(0);
+    const zoneMissInfo = new Array(zones.length);
+
+    for (let z = 0; z < zones.length; z++) {
+      const indices = app.acrylicZoneMaskIndices[z] || [];
+      let zCov = 0;
+      let missN = 0;
+      let missX = 0;
+      let missY = 0;
+
+      for (let i = 0; i < indices.length; i++) {
+        const aIdx = indices[i];
+        if (px[aIdx] > 36) {
+          zCov++;
+        } else {
+          const pIdx = aIdx >> 2;
+          missN++;
+          missX += pIdx % ANALYZE_W;
+          missY += Math.floor(pIdx / ANALYZE_W);
+        }
+      }
+
+      zoneCovs[z] = indices.length > 0 ? (zCov / indices.length) : 1;
+      zoneMissInfo[z] = { missN, missX, missY };
+    }
+
+    // Ensure activeZone points to the first unfinished zone
+    let az = ac.activeZone;
+    if (az < 0) az = 0;
+    while (az < zones.length && ac.zonesDone[az]) az++;
+    ac.activeZone = az;
+
+    if (az < zones.length) {
+      ac.zoneCoverage = zoneCovs[az];
+
+      // Auto-level inner pinholes & advance to the next zone once active zone reaches 85%
+      if (!wasCleaning && zoneCovs[az] >= ZONE_COMPLETE_TARGET) {
+        const beadPow = (ac.liveBead && ac.liveBead.powderId)
+          ? ac.liveBead.powderId
+          : (app.nailData.acrylicPowder || app.activePowder.id);
+        autoLevelAcrylicZone(az, beadPow);
+        ac.zonesDone[az] = true;
+        ac.zoneGlint = { active: true, zoneIndex: az, start: performance.now() };
+        ac.liveBead = null;
+        if (ac.beadSize <= 0.05) {
+          ac.monomerLevel = 0.12;
+        }
+
+        let nextZ = az + 1;
+        while (nextZ < zones.length && ac.zonesDone[nextZ]) nextZ++;
+        ac.activeZone = nextZ;
+
+        if (nextZ < zones.length) {
+          ac.zoneCoverage = zoneCovs[nextZ];
+          showToast(zones[az].shortName + " set! Dip monomer for " + zones[nextZ].shortName);
+          setTimeout(hideToast, 1800);
+        } else {
+          ac.zoneCoverage = 1;
+          showToast(nowFlooded ? "All zones filled — clean cuticle!" : "Sculpt complete! Tap Set Acrylic");
+          setTimeout(hideToast, 1900);
+        }
+      }
+    } else {
+      ac.zoneCoverage = 1;
+    }
+
+    // 3. Overall nail progress & active-zone target pointer
+    const total = app.nailMaskIndices.length;
+    let covered = 0;
+    for (let i = 0; i < total; i++) {
+      if (px[app.nailMaskIndices[i]] > 36) covered++;
+    }
+    const rawOverall = total > 0 ? Math.min(1, covered / total) : 0;
+
+    let doneCount = 0;
+    for (let z = 0; z < zones.length; z++) {
+      if (ac.zonesDone[z]) doneCount++;
+    }
+
+    if (doneCount >= zones.length) {
+      app.nailData.metrics.acrylic = Math.max(rawOverall, 0.96);
+      app.targets.hasAcrylic = false;
+    } else {
+      const zoneProg = (doneCount + Math.min(1, (ac.zoneCoverage || 0) / ZONE_COMPLETE_TARGET)) / zones.length;
+      app.nailData.metrics.acrylic = Math.min(0.89, Math.max(rawOverall * 0.92, zoneProg * 0.89));
+
+      const curZ = ac.activeZone;
+      const drop = getAcrylicZoneDropPoint(curZ);
+      const info = zoneMissInfo[curZ];
+      if (ac.zoneCoverage < 0.28 || !info || info.missN < 8) {
+        app.targets.acrylicX = drop.x;
+        app.targets.acrylicY = drop.y;
+      } else {
+        app.targets.acrylicX = geom.boxX + ((info.missX / info.missN) / ANALYZE_W) * geom.boxW;
+        app.targets.acrylicY = geom.boxY + ((info.missY / info.missN) / ANALYZE_H) * geom.boxH;
+      }
+      app.targets.hasAcrylic = true;
     }
 
     hooks.updateUI();
