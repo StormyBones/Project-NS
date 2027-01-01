@@ -1,5 +1,5 @@
 /* =========================================================================
-   INLINE SVG DOCK ICONS, MODE/LENGTH BAR, STEP STRIP & BOTTOM DOCK (v1.1b3)
+   INLINE SVG DOCK ICONS, MODE/LENGTH BAR, STEP STRIP & BOTTOM DOCK (v1.1b5)
    ========================================================================= */
 
 import {
@@ -833,7 +833,7 @@ export function updateUI() {
       dom.pillLabel.textContent = "Cuticle Cleanup";
     } else {
       dom.pillDot.style.backgroundColor = app.activePowder.hex;
-      if (!allZonesDone) {
+      if (!allZonesDone && !ac.setAnim.active) {
         const z = zones[curZoneIdx];
         dom.pillLabel.textContent = "Zone " + (curZoneIdx + 1) + "/" + totalZones + " • " + z.shortName;
       } else {
@@ -841,12 +841,18 @@ export function updateUI() {
       }
     }
 
-    dom.progressText.textContent = allZonesDone
+    dom.progressText.textContent = (allZonesDone || ac.setAnim.active)
       ? "100% sculpted"
       : (Math.min(100, Math.round(ap * 100)) + "% sculpted");
-    dom.barFill.style.width = Math.min(100, (ap / 0.90) * 100) + "%";
+    dom.barFill.style.width = ac.setAnim.active
+      ? "100%"
+      : (Math.min(100, (ap / 0.90) * 100) + "%");
 
-    if (ap >= 0.90 && flooded) {
+    if (ac.setAnim.active) {
+      dom.barFill.className = "bar-fill met";
+      dom.badgeChip.className = "badge-chip ready";
+      dom.badgeChip.textContent = "Setting...";
+    } else if (ap >= 0.90 && flooded) {
       dom.barFill.className = "bar-fill warn";
       dom.badgeChip.className = "badge-chip warn";
       dom.badgeChip.textContent = "Clean cuticle";
@@ -865,7 +871,7 @@ export function updateUI() {
     } else if (ac.liveBead && ac.liveBead.volume > 0.04) {
       dom.barFill.className = "bar-fill";
       dom.badgeChip.className = "badge-chip gold";
-      dom.badgeChip.textContent = "Pat & pull";
+      dom.badgeChip.textContent = "Spread & smooth";
     } else if (ac.monomerLevel < MONOMER_DIP_MIN) {
       dom.barFill.className = "bar-fill";
       dom.badgeChip.className = "badge-chip gold";
@@ -873,7 +879,7 @@ export function updateUI() {
     } else {
       dom.barFill.className = "bar-fill";
       dom.badgeChip.className = "badge-chip gold";
-      dom.badgeChip.textContent = "Hold powder";
+      dom.badgeChip.textContent = "Tap powder";
     }
 
     const cBtn = document.getElementById("cleanBtn");
