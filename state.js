@@ -1,5 +1,5 @@
 /* =========================================================================
-   STATE, CONSTANTS, OFFSCREEN BUFFERS & SHARED HELPERS (v1.1b)
+   STATE, CONSTANTS, OFFSCREEN BUFFERS & SHARED HELPERS (v1.1b3)
    ========================================================================= */
 
 export const POLISHES = [
@@ -45,6 +45,30 @@ export const ACRYLIC_POWDERS = [
     opacity: 0.86
   }
 ];
+
+/* Guided tip-to-cuticle sculpting zones scaled by nail length (2 on S, 3 on M/L, 4 on XL) */
+export const ACRYLIC_ZONES_BY_LENGTH = {
+  short: [
+    { id: "lower",   name: "Lower Plate & Tip", shortName: "Lower & Tip", y0: 0.45, y1: 1.00 },
+    { id: "cuticle", name: "Cuticle Tuck",      shortName: "Cuticle",     y0: 0.00, y1: 0.45 }
+  ],
+  medium: [
+    { id: "edge",    name: "Free Edge",         shortName: "Free Edge",   y0: 0.62, y1: 1.00 },
+    { id: "apex",    name: "Apex & Seam",       shortName: "Apex",        y0: 0.30, y1: 0.62 },
+    { id: "cuticle", name: "Cuticle Tuck",      shortName: "Cuticle",     y0: 0.00, y1: 0.30 }
+  ],
+  long: [
+    { id: "edge",    name: "Free Edge",         shortName: "Free Edge",   y0: 0.61, y1: 1.00 },
+    { id: "apex",    name: "Apex & Seam",       shortName: "Apex",        y0: 0.29, y1: 0.61 },
+    { id: "cuticle", name: "Cuticle Tuck",      shortName: "Cuticle",     y0: 0.00, y1: 0.29 }
+  ],
+  xl: [
+    { id: "tip",     name: "Tip",               shortName: "Tip",         y0: 0.74, y1: 1.00 },
+    { id: "mid",     name: "Mid-Extension",     shortName: "Mid-Ext",     y0: 0.48, y1: 0.74 },
+    { id: "apex",    name: "Apex & Seam",       shortName: "Apex",        y0: 0.24, y1: 0.48 },
+    { id: "cuticle", name: "Cuticle Tuck",      shortName: "Cuticle",     y0: 0.00, y1: 0.24 }
+  ]
+};
 
 export const BASE_COAT = {
   id: "base",
@@ -92,9 +116,13 @@ export const ANALYZE_W    = 128;
 export const ANALYZE_H    = 168;
 export const MAX_UNDO     = 15;
 
+export const MONOMER_DIP_MIN      = 0.65;
+export const ZONE_COMPLETE_TARGET = 0.85;
+
 export const CUTICLE_ANIM_MS  = 520;
 export const FLASH_CURE_MS    = 520;
 export const ACRYLIC_SET_MS   = 720;
+export const ZONE_GLINT_MS    = 560;
 export const POT_DIP_MS       = 260;
 export const BEAD_HOLD_MAX_MS = 900;
 export const BUFF_ANIM_MS     = 650;
@@ -155,6 +183,11 @@ export function getPowderById(id) {
     if (ACRYLIC_POWDERS[i].id === id) return ACRYLIC_POWDERS[i];
   }
   return ACRYLIC_POWDERS[1];
+}
+
+export function getAcrylicZones(length) {
+  const key = length || (app && app.nailData ? app.nailData.length : "medium");
+  return ACRYLIC_ZONES_BY_LENGTH[key] || ACRYLIC_ZONES_BY_LENGTH.medium;
 }
 
 export function createFreshNailData(mode = "natural", length = "medium") {
@@ -270,6 +303,7 @@ export const app = {
   cuticleBorderMaskIndices: [],
   glueZoneMaskIndices: [],
   primerZoneMaskIndices: [],
+  acrylicZoneMaskIndices: [],
 
   layerHas: {
     glue: false,
@@ -311,7 +345,7 @@ export const app = {
     powder:  { x: 308, y: 410, r: 32 }
   },
 
-  /* Live Kolinsky brush + bead sculpting runtime */
+  /* Live Kolinsky brush + guided zone sculpting runtime */
   acrylic: {
     monomerLevel: 0,
     beadSize: 0,
@@ -320,6 +354,11 @@ export const app = {
     powderHoldStart: 0,
     potAnim: { active: false, pot: null, start: 0 },
     liveBead: null,
+    activeZone: 0,
+    zoneCount: 3,
+    zonesDone: [false, false, false],
+    zoneCoverage: 0,
+    zoneGlint: { active: false, zoneIndex: 0, start: 0 },
     setAnim: { active: false, start: 0 }
   },
 
@@ -627,6 +666,7 @@ export function cloneLiveBead(bead) {
     volume: bead.volume,
     workability: bead.workability,
     powderId: bead.powderId,
+    zoneIndex: typeof bead.zoneIndex === "number" ? bead.zoneIndex : 0,
     placedAt: bead.placedAt
   };
 }
