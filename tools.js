@@ -1,5 +1,5 @@
 /* =========================================================================
-   TACTILE TOOL PHYSICS, GUIDED-ZONE ACRYLIC PUTTY & POINTER HANDLING (v1.1b3)
+   TACTILE TOOL PHYSICS, CREAMY ACRYLIC PUTTY & POINTER HANDLING (v1.1b4)
    ========================================================================= */
 
 import {
@@ -30,7 +30,9 @@ import {
 import {
   getInitialTipOffsetY,
   getTipWellMetrics,
+  getAcrylicCuticleCutoffY,
   getAcrylicZoneBounds,
+  getNailHalfWidthAtY,
   getLiveTipPoint,
   getFilePointExcess,
   getRefineTipPoint,
@@ -75,18 +77,25 @@ function mayTouchTopSkin(x, y) {
          Math.abs(x - geom.nailCX) > (geom.nailW * 0.25);
 }
 
-/* True when a point lies on the cuticle fold or upper-sidewall skin (not free-edge overhangs) */
-function isPointInCuticleSkin(x, y) {
+/* True when a point lies on (or just hugging) the cuticle fold or bed-sidewall skin */
+function isPointInCuticleSkin(x, y, pad = 0) {
   const geom = app.geom;
   const hw = geom.nailW * 0.5;
   const topY = geom.nailTopY;
   const archH = geom.nailW * 0.22;
-  if (y > topY + geom.bedLen * 0.88) return false;
+  if (y > getAcrylicCuticleCutoffY() + 3) return false;
   const dx = Math.abs(x - geom.nailCX);
-  if (dx > hw + 2) return true;
+  if (dx > hw - pad) return true;
   const t = Math.max(0, Math.min(1, (x - (geom.nailCX - hw)) / geom.nailW));
-  const archY = topY + archH * (1 - Math.sin(t * Math.PI));
-  return y < archY - 1;
+  const archY = topY + archH * (1 - 0.885 * Math.sin(t * Math.PI));
+  return y < archY + pad;
+}
+
+/* Smoothly scales acrylic putty width along tapered tips while staying generous across the nail bed */
+function getAcrylicWidthScale(y) {
+  const localW = getNailHalfWidthAtY(y) * 2;
+  const ratio = localW / Math.max(1, app.geom.nailW);
+  return Math.max(0.42, Math.min(1.0, ratio * 0.95 + 0.14));
 }
 
 /* True when a point lies within or just bordering the active sculpting zone */
@@ -120,7 +129,7 @@ export function spawnOilSparkle(x, y) {
 }
 
 /* =========================================================================
-   ACRYLIC SCULPTING: CORNER POTS, GUIDED-ZONE PUTTY & SKIN WIPE
+   ACRYLIC SCULPTING: CORNER POTS, CREAMY PUTTY & SKIN-PROTECTED WIPE
    ========================================================================= */
 function hitTestPot(pt) {
   if (getStep() !== "acrylic") return null;
@@ -135,8 +144,8 @@ function stampAcrylicDollop(x, y, rx, ry, angle, powder, strength) {
   const acrylicCtx = layers.acrylicCtx;
   const rgb = powder.rgb;
   const isClear = (powder.id === "clear");
-  const coreAlpha = Math.max(0.22, Math.min(0.92, (isClear ? 0.44 : 0.82) * strength));
-  const midAlpha  = coreAlpha * 0.80;
+  const coreAlpha = Math.max(0.28, Math.min(0.95, (isClear ? 0.44 : 0.88) * strength));
+  const rimAlpha  = coreAlpha * 0.90;
   const rMax = Math.max(rx, ry);
 
   acrylicCtx.save();
@@ -148,9 +157,10 @@ function stampAcrylicDollop(x, y, rx, ry, angle, powder, strength) {
   acrylicCtx.rotate(angle);
   acrylicCtx.scale(rx / Math.max(1, rMax), ry / Math.max(1, rMax));
 
-  const grad = acrylicCtx.createRadialGradient(0, 0, rMax * 0.16, 0, 0, rMax);
+  // Dense cohesive putty core with tight smooth shoulder (eliminates airbrush halos)
+  const grad = acrylicCtx.createRadialGradient(0, 0, rMax * 0.72, 0, 0, rMax);
   grad.addColorStop(0.00, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + coreAlpha.toFixed(3) + ")");
-  grad.addColorStop(0.64, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + midAlpha.toFixed(3) + ")");
+  grad.addColorStop(0.55, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + rimAlpha.toFixed(3) + ")");
   grad.addColorStop(1.00, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0)");
 
   acrylicCtx.fillStyle = grad;
@@ -172,11 +182,11 @@ export function commitLiveBead() {
     stampAcrylicDollop(
       bead.x,
       bead.y,
-      bead.r * 1.06,
       bead.r * 1.02,
+      bead.r * 0.98,
       0,
       powder,
-      Math.min(1, 0.58 + bead.volume * 0.42)
+      Math.min(1, 0.65 + bead.volume * 0.35)
     );
   }
   app.acrylic.liveBead = null;
@@ -263,10 +273,11 @@ function placeAcrylicBead(x, y) {
   commitLiveBead();
   const powder = getPowderById(ac.beadPowderId || app.activePowder.id);
   const size = Math.max(0.32, Math.min(1.0, ac.beadSize));
-  const maxR = geom.nailW * (0.175 + size * 0.115);
+  const wScale = getAcrylicWidthScale(y);
+  const maxR = geom.nailW * (0.155 + size * 0.095) * (0.64 + 0.36 * wScale);
 
   // Anchor the plump bead right under the Kolinsky brush contact point
-  stampAcrylicDollop(x, y, maxR * 0.96, maxR * 0.92, 0, powder, 0.88);
+  stampAcrylicDollop(x, y, maxR * 0.92, maxR * 0.88, 0, powder, 0.92);
 
   ac.liveBead = {
     x,
@@ -313,11 +324,12 @@ function patLiveBead(x, y) {
 
   const powder = getPowderById(bead.powderId);
   const volNorm = Math.min(1, bead.volume);
-  const patR = Math.max(app.geom.nailW * 0.145, bead.r * (0.86 + volNorm * 0.14));
   const px = (d <= bead.r * 2.15) ? (bead.x + (x - bead.x) * 0.76) : x;
   const py = (d <= bead.r * 2.15) ? (bead.y + (y - bead.y) * 0.76) : y;
+  const wScale = getAcrylicWidthScale(py);
+  const patR = Math.max(app.geom.nailW * 0.105, bead.r * (0.82 + volNorm * 0.14)) * (0.54 + 0.46 * wScale);
 
-  stampAcrylicDollop(px, py, patR * 1.15, patR * 0.88, app.ptr.angle * 0.25, powder, 0.78);
+  stampAcrylicDollop(px, py, patR * 1.12, patR * 0.86, app.ptr.angle * 0.24, powder, 0.86);
 
   // Subtle anchored squish (stays planted instead of chasing the brush)
   if (d <= bead.r * 2.15) {
@@ -325,10 +337,10 @@ function patLiveBead(x, y) {
     bead.y += (py - bead.y) * 0.10;
   }
   bead.volume = Math.max(0.04, bead.volume - 0.055);
-  bead.r = Math.max(app.geom.nailW * 0.085, bead.maxR * (0.46 + 0.54 * Math.min(1, bead.volume)));
+  bead.r = Math.max(app.geom.nailW * 0.078, bead.maxR * (0.46 + 0.54 * Math.min(1, bead.volume)));
 
   // Load bristles generously so turning any pat into a pull spreads smoothly
-  brushCarry = Math.min(1.0, 0.72 + Math.min(1, bead.volume) * 0.28);
+  brushCarry = Math.min(1.0, 0.74 + Math.min(1, bead.volume) * 0.26);
   brushCarryPowderId = bead.powderId;
 
   if (bead.volume <= 0.05) {
@@ -337,7 +349,7 @@ function patLiveBead(x, y) {
   return true;
 }
 
-/* Dragging through the anchored bead OR spread putty inside the active zone feathers a wide creamy wave */
+/* Dragging through the anchored bead OR spread putty inside the active zone feathers a cohesive creamy wave */
 function pullLiveBead(x0, y0, x1, y1) {
   const bead = app.acrylic.liveBead;
   const dx = x1 - x0;
@@ -365,18 +377,16 @@ function pullLiveBead(x0, y0, x1, y1) {
       brushCarry = Math.min(1.0, Math.max(brushCarry, 0.84) + pullAmt * 0.9);
       brushCarryPowderId = bead.powderId;
 
-      // Subtle anchored give toward the pull (never rubber-bands behind the brush)
       const nudge = Math.min(0.08, dist * 0.0032);
       bead.x += (x1 - bead.x) * nudge;
       bead.y += (y1 - bead.y) * nudge;
-      bead.r = Math.max(geom.nailW * 0.080, bead.maxR * (0.45 + 0.55 * Math.min(1, bead.volume)));
+      bead.r = Math.max(geom.nailW * 0.075, bead.maxR * (0.45 + 0.55 * Math.min(1, bead.volume)));
     } else if (inZone) {
-      // Allow pulling from already-spread wet putty inside the active zone without "dead" swipes
       const zonePull = Math.min(bead.volume, dist * 0.0016);
       bead.volume = Math.max(0, bead.volume - zonePull);
-      brushCarry = Math.max(brushCarry, 0.70);
+      brushCarry = Math.max(brushCarry, 0.72);
       brushCarryPowderId = bead.powderId;
-      bead.r = Math.max(geom.nailW * 0.080, bead.maxR * (0.45 + 0.55 * Math.min(1, bead.volume)));
+      bead.r = Math.max(geom.nailW * 0.075, bead.maxR * (0.45 + 0.55 * Math.min(1, bead.volume)));
     }
 
     if (bead.volume <= 0.05) {
@@ -388,19 +398,20 @@ function pullLiveBead(x0, y0, x1, y1) {
   if (brushCarry <= 0.04) return;
 
   const powder = getPowderById(brushCarryPowderId);
-  const steps = Math.max(1, Math.ceil(dist / 5.5));
+  const steps = Math.min(18, Math.max(1, Math.ceil(dist / 3.8)));
   const strokeAng = Math.atan2(dy, dx);
-  const drainPerPx = touchingBead ? 0.0010 : (inZone ? 0.0024 : 0.0055);
+  const drainPerPx = touchingBead ? 0.0010 : (inZone ? 0.0023 : 0.0054);
 
   for (let i = 1; i <= steps; i++) {
     const t = i / steps;
     const px = x0 + dx * t;
     const py = y0 + dy * t;
     const carry = Math.max(0.04, brushCarry);
-    const rx = geom.nailW * (0.135 + carry * 0.130);
-    const ry = rx * 0.80;
-    const strength = 0.42 + carry * 0.48;
-    stampAcrylicDollop(px, py, rx, ry, strokeAng * 0.30, powder, strength);
+    const wScale = getAcrylicWidthScale(py);
+    const rx = geom.nailW * (0.115 + carry * 0.105) * wScale;
+    const ry = rx * 0.82;
+    const strength = 0.58 + carry * 0.40;
+    stampAcrylicDollop(px, py, rx, ry, strokeAng * 0.28, powder, strength);
     brushCarry = Math.max(0, brushCarry - (dist / steps) * drainPerPx);
     if (brushCarry <= 0.04) break;
   }
@@ -418,45 +429,68 @@ function pullLiveBead(x0, y0, x1, y1) {
   }
 }
 
-/* Wipe flooded acrylic off cuticle/upper-sidewall skin with monomer-damp Kolinsky tip or Clean brush */
+/* Wipe flooded acrylic off cuticle/sidewall skin; skinOnly clips strictly outside the nail arch & sidewalls */
 function applyAcrylicCuticleWipe(x0, y0, x1, y1, skinOnly) {
   const geom = app.geom;
   const acrylicCtx = layers.acrylicCtx;
   const dx = x1 - x0;
   const dy = y1 - y0;
   const dist = Math.hypot(dx, dy);
-  const rx = Math.max(4.4, geom.nailW * 0.042);
-  const ry = Math.max(2.8, geom.nailW * 0.026);
+  const rx = skinOnly ? Math.max(5.8, geom.nailW * 0.056) : Math.max(4.4, geom.nailW * 0.042);
+  const ry = skinOnly ? Math.max(3.6, geom.nailW * 0.036) : Math.max(2.8, geom.nailW * 0.026);
   const ang = -0.48 + app.ptr.angle * 0.25;
-  const steps = Math.max(1, Math.ceil(dist / 2.2));
-  let erasedAny = false;
+  const steps = Math.max(1, Math.ceil(dist / 2.0));
 
   acrylicCtx.save();
   acrylicCtx.setTransform(app.dpr, 0, 0, app.dpr, 0, 0);
-  acrylicCtx.globalCompositeOperation = "destination-out";
 
+  if (skinOnly) {
+    // Exact exterior clip around cuticle arch & both bed sidewalls down to cutoffY (protects nail interior 100%)
+    const leftBox = geom.boxX - 20;
+    const rightBox = geom.boxX + geom.boxW + 20;
+    const topBox = geom.boxY - 20;
+    const cutoffY = getAcrylicCuticleCutoffY() + 3;
+    const cx = geom.nailCX;
+    const hw = geom.nailW * 0.5;
+    const topY = geom.nailTopY;
+    const archH = geom.nailW * 0.22;
+
+    acrylicCtx.beginPath();
+    acrylicCtx.moveTo(leftBox, cutoffY);
+    acrylicCtx.lineTo(leftBox, topBox);
+    acrylicCtx.lineTo(rightBox, topBox);
+    acrylicCtx.lineTo(rightBox, cutoffY);
+    acrylicCtx.lineTo(cx + hw, cutoffY);
+    acrylicCtx.lineTo(cx + hw, topY + archH);
+    acrylicCtx.bezierCurveTo(
+      cx + hw, topY - archH * 0.18,
+      cx - hw, topY - archH * 0.18,
+      cx - hw, topY + archH
+    );
+    acrylicCtx.lineTo(cx - hw, cutoffY);
+    acrylicCtx.closePath();
+    acrylicCtx.clip();
+  }
+
+  acrylicCtx.globalCompositeOperation = "destination-out";
   for (let i = 0; i <= steps; i++) {
     const t = i / steps;
     const px = x0 + dx * t;
     const py = y0 + dy * t;
-    if (skinOnly && !isPointInCuticleSkin(px, py)) continue;
     acrylicCtx.beginPath();
     acrylicCtx.ellipse(px, py, rx, ry, ang, 0, Math.PI * 2);
     acrylicCtx.fill();
-    erasedAny = true;
   }
   acrylicCtx.restore();
 
-  if (erasedAny) {
-    markRenderDirty();
-    if (app.acetoneSheen.length > 26) app.acetoneSheen.shift();
-    app.acetoneSheen.push({ x: x1, y: y1, r: rx * 0.85, life: 1.0 });
+  markRenderDirty();
+  if (app.acetoneSheen.length > 26) app.acetoneSheen.shift();
+  app.acetoneSheen.push({ x: x1, y: y1, r: rx * 0.85, life: 1.0 });
 
-    const now = performance.now();
-    if (now - app.lastAnalyzeAt >= 320) {
-      app.lastAnalyzeAt = now;
-      analyzeAcrylic(true);
-    }
+  const now = performance.now();
+  if (now - app.lastAnalyzeAt >= 320) {
+    app.lastAnalyzeAt = now;
+    analyzeAcrylic(true);
   }
 }
 
@@ -1216,6 +1250,8 @@ export function onPointerDown(e) {
 
   if (step === "acrylic" && app.activeTool === "kolinsky") {
     const ac = app.acrylic;
+    const allZonesDone = ac.activeZone >= ac.zoneCount && app.nailData.metrics.acrylic >= 0.90;
+    const hasLiveBead = !!(ac.liveBead && ac.liveBead.volume > 0.04);
     workingLiveBead = false;
     acrylicCleaningStroke = false;
     brushCarry = 0;
@@ -1226,8 +1262,9 @@ export function onPointerDown(e) {
       return;
     }
 
-    // Damp Kolinsky swipe on cuticle/sidewall skin cleans flooded acrylic
-    if (ac.monomerLevel >= 0.10 && app.nailData.metrics.acrylicFlooded && isPointInCuticleSkin(ptr.tipX, ptr.tipY)) {
+    // Damp Kolinsky swipe cleans flooded cuticle/sidewall skin (with 100% interior nail protection)
+    const onFloodSkin = isPointInCuticleSkin(ptr.tipX, ptr.tipY, hasLiveBead ? 0 : 8);
+    if (ac.monomerLevel >= 0.10 && app.nailData.metrics.acrylicFlooded && (allZonesDone || onFloodSkin)) {
       hooks.pushUndo();
       acrylicCleaningStroke = true;
       applyAcrylicCuticleWipe(ptr.tipX, ptr.tipY, ptr.tipX, ptr.tipY, true);
@@ -1235,16 +1272,16 @@ export function onPointerDown(e) {
     }
 
     // Pat or sweep through an anchored live bead (or spread putty inside the active zone)
-    if (ac.liveBead && ac.liveBead.volume > 0.04) {
+    if (hasLiveBead) {
       hooks.pushUndo();
       patLiveBead(ptr.tipX, ptr.tipY);
       workingLiveBead = true;
       return;
     }
 
-    // All zones already done
-    if (ac.activeZone >= ac.zoneCount && app.nailData.metrics.acrylic >= 0.90) {
-      showToast(app.nailData.metrics.acrylicFlooded ? "Swipe flooded cuticle clean" : "Ready! Tap Set Acrylic");
+    // All zones already done and clean
+    if (allZonesDone) {
+      showToast("Ready! Tap Set Acrylic");
       setTimeout(hideToast, 1500);
       resetIdle(180);
       hooks.updateUI();
@@ -1305,7 +1342,7 @@ export function onPointerMove(e) {
   const targetY = pt.y + off.y;
   const isKolinsky = (app.activeTool === "kolinsky");
   const isPolish = isBrushTool(app.activeTool);
-  const lerp = isKolinsky ? 0.78 : (isPolish ? 0.58 : 1.0);
+  const lerp = isKolinsky ? 0.82 : (isPolish ? 0.58 : 1.0);
 
   const nx = (lerp < 1) ? (ptr.tipX + (targetX - ptr.tipX) * lerp) : targetX;
   const ny = (lerp < 1) ? (ptr.tipY + (targetY - ptr.tipY) * lerp) : targetY;
