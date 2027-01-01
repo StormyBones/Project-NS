@@ -1,5 +1,5 @@
 /* =========================================================================
-   INLINE SVG DOCK ICONS, MODE/LENGTH BAR, STEP STRIP & BOTTOM DOCK (v1.1b)
+   INLINE SVG DOCK ICONS, MODE/LENGTH BAR, STEP STRIP & BOTTOM DOCK (v1.1b3)
    ========================================================================= */
 
 import {
@@ -9,7 +9,9 @@ import {
   TOP_COATS,
   LENGTHS,
   SHAPES_BY_MODE,
+  MONOMER_DIP_MIN,
   getPowderById,
+  getAcrylicZones,
   dom,
   app,
   hooks,
@@ -819,18 +821,29 @@ export function updateUI() {
   if (step === "acrylic") {
     const ap = nailData.metrics.acrylic;
     const flooded = nailData.metrics.acrylicFlooded;
-    const aReady = ap >= 0.90 && !flooded && !busy;
     const ac = app.acrylic;
+    const zones = getAcrylicZones();
+    const totalZones = zones.length;
+    const curZoneIdx = ac.activeZone;
+    const allZonesDone = curZoneIdx >= totalZones;
+    const aReady = ap >= 0.90 && !flooded && !busy;
 
     if (app.activeTool === "clean") {
       dom.pillDot.style.backgroundColor = "#5ba5c6";
       dom.pillLabel.textContent = "Cuticle Cleanup";
     } else {
       dom.pillDot.style.backgroundColor = app.activePowder.hex;
-      dom.pillLabel.textContent = "Acrylic • " + app.activePowder.name;
+      if (!allZonesDone) {
+        const z = zones[curZoneIdx];
+        dom.pillLabel.textContent = "Zone " + (curZoneIdx + 1) + "/" + totalZones + " • " + z.shortName;
+      } else {
+        dom.pillLabel.textContent = "Acrylic • " + app.activePowder.name;
+      }
     }
 
-    dom.progressText.textContent = Math.min(100, Math.round(ap * 100)) + "% sculpted";
+    dom.progressText.textContent = allZonesDone
+      ? "100% sculpted"
+      : (Math.min(100, Math.round(ap * 100)) + "% sculpted");
     dom.barFill.style.width = Math.min(100, (ap / 0.90) * 100) + "%";
 
     if (ap >= 0.90 && flooded) {
@@ -849,11 +862,11 @@ export function updateUI() {
       dom.barFill.className = "bar-fill";
       dom.badgeChip.className = "badge-chip gold";
       dom.badgeChip.textContent = "Place bead";
-    } else if (ac.liveBead && ac.liveBead.volume > 0.06) {
+    } else if (ac.liveBead && ac.liveBead.volume > 0.04) {
       dom.barFill.className = "bar-fill";
       dom.badgeChip.className = "badge-chip gold";
       dom.badgeChip.textContent = "Pat & pull";
-    } else if (ac.monomerLevel < 0.22) {
+    } else if (ac.monomerLevel < MONOMER_DIP_MIN) {
       dom.barFill.className = "bar-fill";
       dom.badgeChip.className = "badge-chip gold";
       dom.badgeChip.textContent = "Tap monomer";
