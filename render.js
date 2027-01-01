@@ -1,5 +1,5 @@
 /* =========================================================================
-   HIGH-CRAFT SALON RENDERING, GUIDED ACRYLIC ZONES & 60FPS LOOP (v1.1b4)
+   HIGH-CRAFT SALON RENDERING, 1:1 BRUSH PUTTY & LIQUID GLUE (v1.1b5)
    ========================================================================= */
 
 import {
@@ -55,6 +55,7 @@ import {
 import {
   spawnDust,
   getToolOffset,
+  getAcrylicBrushRadius,
   updateAcrylicHold
 } from "./tools.js";
 
@@ -827,41 +828,44 @@ function drawAcrylicZoneOverlay(now) {
     ctx.beginPath();
     ctx.arc(drop.x, drop.y, (beadLoaded ? 12 : 9) + pulse * 4, 0, Math.PI * 2);
     ctx.setLineDash([3, 3]);
-    ctx.strokeStyle = "rgba(184, 66, 85, " + ((beadLoaded ? 0.62 : 0.36) + pulse * 0.25).toFixed(2) + ")";
-    ctx.lineWidth = beadLoaded ? 1.8 : 1.3;
+    ctx.strokeStyle = "rgba(184, 66, 85, " + ((beadLoaded ? 0.68 : 0.36) + pulse * 0.25).toFixed(2) + ")";
+    ctx.lineWidth = beadLoaded ? 1.9 : 1.3;
     ctx.stroke();
 
     ctx.setLineDash([]);
     ctx.beginPath();
-    ctx.arc(drop.x, drop.y, beadLoaded ? 3.8 : 2.8, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(184, 66, 85, " + (beadLoaded ? "0.68" : "0.42") + ")";
+    ctx.arc(drop.x, drop.y, beadLoaded ? 4.0 : 2.8, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(184, 66, 85, " + (beadLoaded ? "0.72" : "0.42") + ")";
     ctx.fill();
     ctx.restore();
   }
 }
 
-/* Anchored live 3D acrylic bead settling softly on the nail as you pat & pull */
+/* Anchored live 3D acrylic bead that visibly melts completely flat as you glide it across the zone */
 function drawLiveAcrylicBead(now) {
   if (getStep() !== "acrylic") return;
   const bead = app.acrylic.liveBead;
-  if (!bead || bead.volume <= 0.04) return;
+  if (!bead) return;
+
+  // Map volume [0.18..1.0] -> visual mound height [0..1] so spread putty merges completely flat
+  const moundVis = Math.max(0, Math.min(1, (bead.volume - 0.18) / 0.82));
+  if (moundVis <= 0.03) return;
 
   const ctx = dom.ctx;
   const powder = getPowderById(bead.powderId);
   const rgb = powder.rgb;
   const isClear = (powder.id === "clear");
-  const volVis = Math.min(1, bead.volume);
-  const settle = Math.min(1, (now - bead.placedAt) / 240);
+  const settle = Math.min(1, (now - bead.placedAt) / 220);
   const rx = bead.r * (0.94 + settle * 0.10);
   const ry = bead.r * (0.95 + settle * 0.07);
   const baseA = isClear ? 0.38 : 0.88;
-  const alpha = Math.min(0.95, baseA * (0.52 + volVis * 0.48));
+  const alpha = Math.min(0.95, baseA * (0.35 + moundVis * 0.65)) * moundVis;
 
   ctx.save();
-  // Soft warm shadow underneath (lighter for Clear Glass)
-  ctx.fillStyle = "rgba(116, 78, 66, " + ((isClear ? 0.10 : 0.16) * volVis).toFixed(2) + ")";
+  // Soft warm shadow underneath (fades out as the mound flattens into the nail)
+  ctx.fillStyle = "rgba(116, 78, 66, " + ((isClear ? 0.10 : 0.16) * moundVis).toFixed(2) + ")";
   ctx.beginPath();
-  ctx.ellipse(bead.x + 1.4, bead.y + 2.2, rx * 1.00, ry * 0.92, 0, 0, Math.PI * 2);
+  ctx.ellipse(bead.x + 1.3, bead.y + 2.0, rx * 1.00, ry * 0.92, 0, 0, Math.PI * 2);
   ctx.fill();
 
   // Plump self-leveling 3D putty mound with cohesive glossy rim
@@ -870,12 +874,12 @@ function drawLiveAcrylicBead(now) {
     bead.x, bead.y, Math.max(rx, ry)
   );
   if (isClear) {
-    g.addColorStop(0.00, "rgba(255, 255, 255, " + (0.64 * volVis).toFixed(2) + ")");
+    g.addColorStop(0.00, "rgba(255, 255, 255, " + (0.64 * moundVis).toFixed(2) + ")");
     g.addColorStop(0.45, "rgba(226, 242, 252, " + alpha.toFixed(2) + ")");
     g.addColorStop(0.84, "rgba(202, 224, 238, " + (alpha * 0.72).toFixed(2) + ")");
     g.addColorStop(1.00, "rgba(226, 242, 252, 0)");
   } else {
-    g.addColorStop(0.00, "rgba(255, 253, 252, " + Math.min(0.96, alpha + 0.08).toFixed(2) + ")");
+    g.addColorStop(0.00, "rgba(255, 253, 252, " + Math.min(0.96, alpha + 0.08 * moundVis).toFixed(2) + ")");
     g.addColorStop(0.50, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + alpha.toFixed(2) + ")");
     g.addColorStop(0.86, "rgba(" + Math.max(0, rgb[0] - 20) + "," + Math.max(0, rgb[1] - 18) + "," + Math.max(0, rgb[2] - 16) + "," + (alpha * 0.80).toFixed(2) + ")");
     g.addColorStop(1.00, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0)");
@@ -886,7 +890,7 @@ function drawLiveAcrylicBead(now) {
   ctx.fill();
 
   // Curved wet monomer specular glint
-  ctx.fillStyle = "rgba(255, 255, 255, " + ((isClear ? 0.86 : 0.72) * volVis).toFixed(2) + ")";
+  ctx.fillStyle = "rgba(255, 255, 255, " + ((isClear ? 0.86 : 0.72) * moundVis).toFixed(2) + ")";
   ctx.beginPath();
   ctx.ellipse(bead.x - rx * 0.26, bead.y - ry * 0.28, rx * 0.28, ry * 0.15, -0.45, 0, Math.PI * 2);
   ctx.fill();
@@ -926,7 +930,7 @@ function drawAcrylicSetAnim(now) {
   if (dt >= 1) hooks.completeAcrylicSet();
 }
 
-/* Bottom-corner tactile Monomer Dappen Dish (left) & Acrylic Powder Jar (right) */
+/* Bottom-corner tactile Monomer Dappen Dish (left) & 1-Tap Acrylic Powder Jar (right) with spotlight dimming */
 function drawAcrylicPots(now) {
   if (getStep() !== "acrylic" || app.acrylic.setAnim.active) return;
 
@@ -937,12 +941,26 @@ function drawAcrylicPots(now) {
   const activePow = app.activePowder;
   const allZonesDone = ac.activeZone >= ac.zoneCount && app.nailData.metrics.acrylic >= 0.90;
   const hasLiveBead = !!(ac.liveBead && ac.liveBead.volume > 0.04);
-  const needsMonomer = !allZonesDone && !hasLiveBead && ac.beadSize <= 0.05 && ac.monomerLevel < MONOMER_DIP_MIN;
+  const needsCleanMonomer = allZonesDone && app.nailData.metrics.acrylicFlooded && ac.monomerLevel < 0.10;
+  const needsMonomer = needsCleanMonomer || (!allZonesDone && !hasLiveBead && ac.beadSize <= 0.05 && ac.monomerLevel < MONOMER_DIP_MIN);
   const needsBead = !allZonesDone && !hasLiveBead && ac.beadSize <= 0.05 && ac.monomerLevel >= MONOMER_DIP_MIN;
+
+  const monAlpha = needsMonomer ? 1.0 : (ac.potAnim.active && ac.potAnim.pot === "monomer" ? 1.0 : 0.48);
+  const powAlpha = needsBead ? 1.0 : (ac.potAnim.active && ac.potAnim.pot === "powder" ? 1.0 : 0.46);
+  const pulse = 0.5 + 0.5 * Math.sin(now * 0.007);
 
   // --- 1. Faceted Violet Glass Monomer Dappen Dish (Bottom-Left) ---
   ctx.save();
+  ctx.globalAlpha = monAlpha;
   ctx.translate(mon.x, mon.y);
+
+  if (needsMonomer) {
+    ctx.beginPath();
+    ctx.arc(0, 0, mon.r + 5 + pulse * 3, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(184, 66, 85, " + (0.28 + pulse * 0.34).toFixed(2) + ")";
+    ctx.lineWidth = 2.0;
+    ctx.stroke();
+  }
 
   ctx.fillStyle = "rgba(74, 54, 48, 0.16)";
   ctx.beginPath();
@@ -966,9 +984,9 @@ function drawAcrylicPots(now) {
   ctx.fillStyle = glassGrad;
   ctx.fill();
   ctx.strokeStyle = needsMonomer
-    ? "rgba(184, 66, 85, " + (0.58 + 0.32 * Math.sin(now * 0.007)).toFixed(2) + ")"
+    ? "rgba(184, 66, 85, " + (0.64 + 0.30 * pulse).toFixed(2) + ")"
     : "rgba(132, 114, 164, 0.62)";
-  ctx.lineWidth = needsMonomer ? 2.1 : 1.3;
+  ctx.lineWidth = needsMonomer ? 2.2 : 1.3;
   ctx.stroke();
 
   const wellR = mon.r * 0.72;
@@ -1000,13 +1018,22 @@ function drawAcrylicPots(now) {
   ctx.font = "600 10px -apple-system, BlinkMacSystemFont, sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
-  ctx.fillStyle = "#5a4640";
+  ctx.fillStyle = needsMonomer ? "#b84255" : "#5a4640";
   ctx.fillText("Monomer", 0, mon.r + 5);
   ctx.restore();
 
   // --- 2. Open Acrylic Powder Jar (Bottom-Right) ---
   ctx.save();
+  ctx.globalAlpha = powAlpha;
   ctx.translate(pow.x, pow.y);
+
+  if (needsBead) {
+    ctx.beginPath();
+    ctx.arc(0, 0, pow.r + 5 + pulse * 3, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(184, 66, 85, " + (0.28 + pulse * 0.34).toFixed(2) + ")";
+    ctx.lineWidth = 2.0;
+    ctx.stroke();
+  }
 
   ctx.fillStyle = "rgba(74, 54, 48, 0.16)";
   ctx.beginPath();
@@ -1022,12 +1049,10 @@ function drawAcrylicPots(now) {
   ctx.arc(0, 0, pow.r, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.strokeStyle = ac.holdingPowder
-    ? "#b84255"
-    : (needsBead
-      ? "rgba(184, 66, 85, " + (0.55 + 0.35 * Math.sin(now * 0.007)).toFixed(2) + ")"
-      : "rgba(148, 124, 114, 0.56)");
-  ctx.lineWidth = (ac.holdingPowder || needsBead) ? 2.1 : 1.3;
+  ctx.strokeStyle = needsBead
+    ? "rgba(184, 66, 85, " + (0.64 + 0.30 * pulse).toFixed(2) + ")"
+    : "rgba(148, 124, 114, 0.56)";
+  ctx.lineWidth = needsBead ? 2.2 : 1.3;
   ctx.stroke();
 
   const pWellR = pow.r * 0.77;
@@ -1047,33 +1072,33 @@ function drawAcrylicPots(now) {
     ctx.fillRect(Math.cos(a) * rr, Math.sin(a) * rr, 1.3, 1.3);
   }
 
-  if (ac.holdingPowder) {
-    const frac = Math.max(0.08, ac.beadSize);
-    ctx.strokeStyle = "#b84255";
-    ctx.lineWidth = 3.2;
-    ctx.lineCap = "round";
+  if (ac.potAnim.active && ac.potAnim.pot === "powder") {
+    const dt = Math.min(1, (now - ac.potAnim.start) / POT_DIP_MS);
+    ctx.strokeStyle = "rgba(255, 255, 255, " + ((1 - dt) * 0.85).toFixed(2) + ")";
+    ctx.lineWidth = 1.8;
     ctx.beginPath();
-    ctx.arc(0, 0, pow.r + 3.5, -Math.PI * 0.5, -Math.PI * 0.5 + frac * Math.PI * 2);
+    ctx.arc(0, 0, pWellR * (0.22 + dt * 0.68), 0, Math.PI * 2);
     ctx.stroke();
+    if (dt >= 1) ac.potAnim.active = false;
   }
 
   const shortNames = { clear: "Clear", cover_pink: "Pink", soft_nude: "Nude", milky_white: "Milky" };
-  const labelText = ac.holdingPowder
-    ? (ac.beadSize < 0.54 ? "Small" : (ac.beadSize < 0.82 ? "Medium" : "Apex"))
-    : (shortNames[activePow.id] || "Powder");
   ctx.font = "600 10px -apple-system, BlinkMacSystemFont, sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
-  ctx.fillStyle = ac.holdingPowder ? "#b84255" : "#5a4640";
-  ctx.fillText(labelText, 0, pow.r + 5);
+  ctx.fillStyle = needsBead ? "#b84255" : "#5a4640";
+  ctx.fillText(shortNames[activePow.id] || "Powder", 0, pow.r + 5);
   ctx.restore();
 
-  // --- 3. Animated Kolinsky Dip Feedback directly in the tapped/held pot ---
-  if (ac.holdingPowder) {
+  // --- 3. Snappy Animated Kolinsky Dip Feedback in the Tapped Pot ---
+  if (ac.potAnim.active && ac.potAnim.pot === "powder") {
+    const dt = Math.min(1, (now - ac.potAnim.start) / POT_DIP_MS);
+    const dipY = Math.sin(dt * Math.PI) * 7;
+    const growingBead = Math.max(0.28, ac.beadSize * Math.min(1, dt * 1.4));
     ctx.save();
-    ctx.translate(pow.x - 1, pow.y - 2);
-    ctx.rotate(0.28);
-    drawKolinskyBrushSilhouette(ctx, 74, ac.monomerLevel, ac.beadSize, ac.beadPowderId, 0.25, 0);
+    ctx.translate(pow.x - 1, pow.y - 4 + dipY);
+    ctx.rotate(0.26);
+    drawKolinskyBrushSilhouette(ctx, 72, ac.monomerLevel, growingBead, ac.beadPowderId, 0.25, 0, null);
     ctx.restore();
   } else if (ac.potAnim.active && ac.potAnim.pot === "monomer") {
     const dt = Math.min(1, (now - ac.potAnim.start) / POT_DIP_MS);
@@ -1081,16 +1106,17 @@ function drawAcrylicPots(now) {
     ctx.save();
     ctx.translate(mon.x + 2, mon.y - 4 + dipY);
     ctx.rotate(-0.26);
-    drawKolinskyBrushSilhouette(ctx, 72, 1.0, 0, activePow.id, 0.20, 0);
+    drawKolinskyBrushSilhouette(ctx, 72, 1.0, 0, activePow.id, 0.20, 0, null);
     ctx.restore();
   }
 }
 
-/* Acrylic Step 2 — Glossy nail glue, seam guide, draggable plastic tip & Flash Cure */
+/* Acrylic Step 2 — Clearing dry-zone tint, seamless liquid nail glue with glossy meniscus & draggable tip */
 function drawGlueAndTipStep(now) {
   if (!isAcrylicMode() || getStep() !== "tip") return;
   const ctx = dom.ctx;
   const tempCtx = layers.tempCtx;
+  const fxCtx = layers.fxCtx;
   const geom = app.geom;
   const dpr = app.dpr;
   const nailData = app.nailData;
@@ -1100,13 +1126,27 @@ function drawGlueAndTipStep(now) {
   const hw = geom.nailW * 0.5;
   const well = getTipWellMetrics();
 
+  // 1. Soft dry-spot tint inside the glue zone that disappears wherever glue lands
   if (!tipPhase.placed && (!tipPhase.glueDone || app.activeTool === "glue")) {
+    tempCtx.save();
+    tempCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    clearPadBox(tempCtx);
+    traceGlueZonePath(tempCtx);
+    tempCtx.clip();
+    tempCtx.fillStyle = tipPhase.glueDone
+      ? "rgba(62, 148, 80, 0.10)"
+      : "rgba(196, 86, 108, 0.15)";
+    tempCtx.fillRect(geom.boxX, geom.boxY, geom.boxW, geom.boxH);
+    if (app.layerHas.glue) {
+      tempCtx.globalCompositeOperation = "destination-out";
+      blitPadBox(tempCtx, layers.glueCanvas);
+      tempCtx.globalCompositeOperation = "source-over";
+    }
+    tempCtx.restore();
+
     ctx.save();
+    blitPadBox(ctx, layers.tempCanvas);
     traceGlueZonePath(ctx);
-    ctx.fillStyle = tipPhase.glueDone
-      ? "rgba(62, 148, 80, 0.08)"
-      : "rgba(184, 66, 85, 0.07)";
-    ctx.fill();
     ctx.setLineDash([4, 4]);
     ctx.strokeStyle = tipPhase.glueDone
       ? "rgba(62, 148, 80, 0.72)"
@@ -1116,6 +1156,7 @@ function drawGlueAndTipStep(now) {
     ctx.restore();
   }
 
+  // 2. Seamless glossy liquid glue puddle + crisp wet meniscus rim (zero circle rings)
   if (app.layerHas.glue) {
     tempCtx.save();
     tempCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1124,20 +1165,21 @@ function drawGlueAndTipStep(now) {
     tempCtx.globalCompositeOperation = "source-in";
 
     const glueGrad = tempCtx.createLinearGradient(cx - hw, well.sideY, cx + hw, geom.nailTopY + geom.bedLen);
-    glueGrad.addColorStop(0.00, "rgba(222, 244, 255, 0.42)");
-    glueGrad.addColorStop(0.35, "rgba(255, 255, 255, 0.72)");
-    glueGrad.addColorStop(0.65, "rgba(214, 240, 255, 0.36)");
-    glueGrad.addColorStop(1.00, "rgba(255, 255, 255, 0.64)");
+    glueGrad.addColorStop(0.00, "rgba(218, 242, 255, 0.34)");
+    glueGrad.addColorStop(0.32, "rgba(255, 255, 255, 0.62)");
+    glueGrad.addColorStop(0.62, "rgba(214, 240, 255, 0.32)");
+    glueGrad.addColorStop(1.00, "rgba(255, 255, 255, 0.54)");
     tempCtx.fillStyle = glueGrad;
     tempCtx.fillRect(geom.boxX, geom.boxY, geom.boxW, geom.boxH);
 
-    tempCtx.fillStyle = "rgba(255, 255, 255, 0.76)";
+    // Soft studio reflection streak across the wet glue surface
+    tempCtx.fillStyle = "rgba(255, 255, 255, 0.72)";
     tempCtx.beginPath();
     tempCtx.ellipse(
-      cx - hw * 0.24,
+      cx - hw * 0.22,
       geom.nailTopY + geom.bedLen * 0.86,
       hw * 0.34,
-      geom.nailW * 0.055,
+      geom.nailW * 0.052,
       -0.08,
       0,
       Math.PI * 2
@@ -1151,6 +1193,34 @@ function drawGlueAndTipStep(now) {
     traceNaturalPlatePath(ctx);
     ctx.clip();
     blitPadBox(ctx, layers.tempCanvas);
+
+    // Top-left bright liquid meniscus rim
+    fxCtx.save();
+    fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    clearPadBox(fxCtx);
+    blitPadBox(fxCtx, layers.glueCanvas);
+    fxCtx.globalCompositeOperation = "destination-out";
+    blitPadBox(fxCtx, layers.glueCanvas, 1.5, 1.5);
+    fxCtx.globalCompositeOperation = "source-in";
+    fxCtx.fillStyle = "rgba(255, 255, 255, 0.88)";
+    fxCtx.fillRect(geom.boxX, geom.boxY, geom.boxW, geom.boxH);
+    fxCtx.globalCompositeOperation = "source-over";
+    fxCtx.restore();
+    blitPadBox(ctx, layers.fxCanvas);
+
+    // Bottom-right subtle depth edge so the glue spread boundary is unmistakable
+    fxCtx.save();
+    fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    clearPadBox(fxCtx);
+    blitPadBox(fxCtx, layers.glueCanvas);
+    fxCtx.globalCompositeOperation = "destination-out";
+    blitPadBox(fxCtx, layers.glueCanvas, -1.4, -1.4);
+    fxCtx.globalCompositeOperation = "source-in";
+    fxCtx.fillStyle = "rgba(108, 140, 168, 0.38)";
+    fxCtx.fillRect(geom.boxX, geom.boxY, geom.boxW, geom.boxH);
+    fxCtx.globalCompositeOperation = "source-over";
+    fxCtx.restore();
+    blitPadBox(ctx, layers.fxCanvas);
     ctx.restore();
   }
 
@@ -1998,26 +2068,39 @@ function drawGuidePill(x, y, text) {
   ctx.restore();
 }
 
-/* Aligned so (0, 0) sits dead-on at the working Kolinsky bristle tip / bead drop point */
-function drawKolinskyBrushSilhouette(c, handleLen, monomerLevel, beadSize, beadPowderId, splayAmt, bendAmt) {
+/* Aligned so (0, 0) sits dead-on at the Kolinsky bristle working edge; flattens to match puttyRadius when sculpting */
+function drawKolinskyBrushSilhouette(c, handleLen, monomerLevel, beadSize, beadPowderId, splayAmt, bendAmt, puttyRadius) {
   const sp = Math.max(0, Math.min(1, splayAmt || 0));
   const bend = Math.max(-4, Math.min(4, bendAmt || 0));
   const wet = Math.max(0, Math.min(1, monomerLevel || 0));
-  const bellyW = 6.4 + sp * 2.4;
-  const tipY = -2.2;
-  const bellyMidY = 10.5;
+  const isFlattened = typeof puttyRadius === "number" && puttyRadius > 0 && beadSize <= 0.05;
+  const bellyW = isFlattened ? Math.max(6.2, puttyRadius) : (6.4 + sp * 2.4);
+  const tipHalfW = isFlattened ? (bellyW * 0.84) : 0;
+  const tipY = isFlattened ? -5.8 : -2.2;
+  const shoulderY = isFlattened ? -0.8 : 10.5;
   const ferTopY = 22.0;
   const ferBotY = 46.5;
   const handleBotY = Math.max(ferBotY + 54, handleLen + 32);
 
+  const traceBristles = () => {
+    c.beginPath();
+    if (isFlattened) {
+      c.moveTo(-4.8, ferTopY + 0.5);
+      c.quadraticCurveTo(-bellyW + bend * 0.45, 7.5, -tipHalfW + bend, shoulderY);
+      c.quadraticCurveTo(bend, tipY, tipHalfW + bend, shoulderY);
+      c.quadraticCurveTo(bellyW + bend * 0.45, 7.5, 4.8, ferTopY + 0.5);
+    } else {
+      c.moveTo(-4.7, ferTopY + 0.5);
+      c.quadraticCurveTo(-bellyW + bend * 0.4, shoulderY, bend, tipY);
+      c.quadraticCurveTo(bellyW + bend * 0.4, shoulderY, 4.7, ferTopY + 0.5);
+    }
+    c.closePath();
+  };
+
   c.save();
   c.translate(4, 6);
   c.fillStyle = "rgba(56, 36, 28, 0.14)";
-  c.beginPath();
-  c.moveTo(-4.8, ferTopY);
-  c.quadraticCurveTo(-bellyW + bend * 0.4, bellyMidY, bend, tipY);
-  c.quadraticCurveTo(bellyW + bend * 0.4, bellyMidY, 4.8, ferTopY);
-  c.closePath();
+  traceBristles();
   c.fill();
   roundRectPath(c, -5.0, ferTopY, 10.0, ferBotY - ferTopY, 2.0);
   c.fill();
@@ -2081,11 +2164,7 @@ function drawKolinskyBrushSilhouette(c, handleLen, monomerLevel, beadSize, beadP
   c.stroke();
 
   c.save();
-  c.beginPath();
-  c.moveTo(-4.7, ferTopY + 0.5);
-  c.quadraticCurveTo(-bellyW + bend * 0.4, bellyMidY, bend, tipY);
-  c.quadraticCurveTo(bellyW + bend * 0.4, bellyMidY, 4.7, ferTopY + 0.5);
-  c.closePath();
+  traceBristles();
 
   const brGrad = c.createLinearGradient(0, ferTopY, 0, tipY);
   if (wet > 0.20) {
@@ -2102,15 +2181,35 @@ function drawKolinskyBrushSilhouette(c, handleLen, monomerLevel, beadSize, beadP
   c.fillStyle = brGrad;
   c.fill();
 
+  c.save();
+  c.clip();
+  if (isFlattened) {
+    // Subtle splayed sable hair lines so flattened contact width is unmistakable
+    c.strokeStyle = "rgba(255, 240, 224, 0.22)";
+    c.lineWidth = 0.7;
+    const fracs = [-0.72, -0.44, -0.16, 0.16, 0.44, 0.72];
+    for (let f = 0; f < fracs.length; f++) {
+      const fr = fracs[f];
+      c.beginPath();
+      c.moveTo(fr * 3.8, ferTopY);
+      c.quadraticCurveTo(fr * bellyW * 0.85 + bend * 0.45, 7, fr * tipHalfW * 0.85 + bend, tipY + 1);
+      c.stroke();
+    }
+    // Thin wet acrylic tip glaze showing exact leading spread edge
+    const pow = getPowderById(beadPowderId || app.activePowder.id);
+    const rgb = pow.rgb;
+    c.fillStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + (pow.id === "clear" ? "0.48" : "0.72") + ")";
+    c.beginPath();
+    c.ellipse(bend, shoulderY - 1.2, tipHalfW * 0.92, 3.6, 0, 0, Math.PI * 2);
+    c.fill();
+  }
   if (wet > 0.20) {
-    c.save();
-    c.clip();
     c.fillStyle = "rgba(232, 224, 255, " + (0.28 + wet * 0.28).toFixed(2) + ")";
     c.beginPath();
     c.ellipse(-1.8 + bend * 0.25, 10.0, 1.9, 8.2, -0.10, 0, Math.PI * 2);
     c.fill();
-    c.restore();
   }
+  c.restore();
 
   c.strokeStyle = "rgba(44, 24, 14, 0.48)";
   c.lineWidth = 0.75;
@@ -2947,7 +3046,7 @@ function drawAutoIdleGuidance(now) {
     return;
   }
 
-  /* Guided-Zone 4-Beat Idle Coaching for Acrylic Bead Sculpting */
+  /* Guided-Zone Idle Coaching for Acrylic Bead Sculpting */
   if (step === "acrylic") {
     const ac = app.acrylic;
     const mon = app.pots.monomer;
@@ -2990,7 +3089,7 @@ function drawAutoIdleGuidance(now) {
         ctx.save();
         ctx.globalAlpha = app.idleAlpha * 0.58;
         ctx.translate(wipeX, fy);
-        drawKolinskyBrushSilhouette(ctx, Math.abs(kOff.y), ac.monomerLevel, 0, app.activePowder.id, 0.22, 0);
+        drawKolinskyBrushSilhouette(ctx, Math.abs(kOff.y), ac.monomerLevel, 0, app.activePowder.id, 0.22, 0, null);
         ctx.restore();
 
         const ringYf = Math.min(app.viewH - 36, fy - kOff.y);
@@ -3008,7 +3107,7 @@ function drawAutoIdleGuidance(now) {
       return;
     }
 
-    // Beat 4: Anchored live bead sitting in the active zone — pull toward uncovered bare spot
+    // Beat 4: Active zone bead ready to glide across uncovered spots
     if (ac.liveBead && ac.liveBead.volume > 0.04) {
       const b = ac.liveBead;
       const pullProg = (now * 0.0011) % 1;
@@ -3029,7 +3128,6 @@ function drawAutoIdleGuidance(now) {
       const animY = b.y + vy * pullProg;
       const kOff = getToolOffset();
 
-      // Subtle directional pull arrow from bead toward uncovered zone spot
       const ang = Math.atan2(vy, vx);
       const ex = b.x + vx;
       const ey = b.y + vy;
@@ -3046,17 +3144,26 @@ function drawAutoIdleGuidance(now) {
       ctx.save();
       ctx.globalAlpha = app.idleAlpha * 0.56;
       ctx.translate(animX, animY);
-      drawKolinskyBrushSilhouette(ctx, Math.abs(kOff.y), ac.monomerLevel, 0, b.powderId, 0.45, 0);
+      drawKolinskyBrushSilhouette(
+        ctx,
+        Math.abs(kOff.y),
+        ac.monomerLevel,
+        0,
+        b.powderId,
+        0.55,
+        0,
+        getAcrylicBrushRadius(animY, 0.55)
+      );
       ctx.restore();
 
       const ringYb = Math.min(app.viewH - 36, animY - kOff.y);
       drawHoldRing(animX - kOff.x, ringYb, now);
-      drawGuidePill(geom.nailCX, Math.min(app.viewH - 16, ringYb + 40), "Pat & pull to fill " + zoneLabel);
+      drawGuidePill(geom.nailCX, Math.min(app.viewH - 16, ringYb + 40), "Spread to fill " + zoneLabel);
       ctx.restore();
       return;
     }
 
-    // Beat 3: Bead loaded on brush — drop onto active zone target
+    // Beat 3: Bead loaded on brush — tap & glide onto active zone target
     if (ac.beadSize > 0.05) {
       const drop = curZone ? getAcrylicZoneDropPoint(az) : { x: geom.nailCX, y: geom.seamY };
       const tx = (ac.zoneCoverage < 0.30 || !targets.hasAcrylic) ? drop.x : targets.acrylicX;
@@ -3067,12 +3174,12 @@ function drawAutoIdleGuidance(now) {
       ctx.save();
       ctx.globalAlpha = app.idleAlpha * 0.62;
       ctx.translate(tx, bobY);
-      drawKolinskyBrushSilhouette(ctx, Math.abs(kOff.y), ac.monomerLevel, ac.beadSize, ac.beadPowderId, 0.25, 0);
+      drawKolinskyBrushSilhouette(ctx, Math.abs(kOff.y), ac.monomerLevel, ac.beadSize, ac.beadPowderId, 0.25, 0, null);
       ctx.restore();
 
       const ringYp = Math.min(app.viewH - 36, bobY - kOff.y);
       drawHoldRing(tx - kOff.x, ringYp, now);
-      drawGuidePill(geom.nailCX, Math.min(app.viewH - 16, ringYp + 40), "Tap " + zoneLabel + " to drop bead");
+      drawGuidePill(geom.nailCX, Math.min(app.viewH - 16, ringYp + 40), "Tap & drag on " + zoneLabel);
       ctx.restore();
       return;
     }
@@ -3085,9 +3192,9 @@ function drawAutoIdleGuidance(now) {
       return;
     }
 
-    // Beat 2: Freshly monomer-dipped brush — press & hold powder jar
+    // Beat 2: Freshly monomer-dipped brush — 1-tap powder jar
     drawHoldRing(pow.x, pow.y, now);
-    drawGuidePill(pow.x - 36, pow.y - pow.r - 22, "Hold powder for " + zoneLabel);
+    drawGuidePill(pow.x - 36, pow.y - pow.r - 22, "Tap powder for " + zoneLabel);
     ctx.restore();
     return;
   }
@@ -3296,6 +3403,8 @@ function drawLiveTool(now) {
   if (app.activeTool === "kolinsky") {
     const kOff = getToolOffset();
     const ac = app.acrylic;
+    const isSculpting = ac.beadSize <= 0.05 && !!(ac.liveBead && ac.liveBead.volume > 0.04);
+    const puttyR = isSculpting ? getAcrylicBrushRadius(ty, ptr.splay) : null;
     ctx.translate(tx, ty);
     ctx.rotate(ptr.angle * 0.32);
     drawKolinskyBrushSilhouette(
@@ -3305,7 +3414,8 @@ function drawLiveTool(now) {
       ac.beadSize,
       ac.beadPowderId,
       ptr.splay,
-      ptr.bend
+      ptr.bend,
+      puttyR
     );
     ctx.restore();
     return;
