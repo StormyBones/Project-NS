@@ -1,5 +1,5 @@
 /* =========================================================================
-   2-ZONE TAPERED NAIL GEOMETRY, GUIDED ACRYLIC ZONES & ANALYZERS (v1.1b3)
+   2-ZONE TAPERED NAIL GEOMETRY, GUIDED ACRYLIC ZONES & ANALYZERS (v1.1b4)
    ========================================================================= */
 
 import {
@@ -110,6 +110,11 @@ export function getTipWellMetrics() {
   };
 }
 
+/* Single shared boundary for cuticle/sidewall skin spills vs. Refine overhangs */
+export function getAcrylicCuticleCutoffY() {
+  return app.geom.taperStartY + 2;
+}
+
 /* =========================================================================
    GUIDED ACRYLIC SCULPTING ZONES (2 ON S, 3 ON M/L, 4 ON XL)
    ========================================================================= */
@@ -164,7 +169,7 @@ export function autoLevelAcrylicZone(zoneIndex, powderId) {
   const powder = getPowderById(powderId || app.nailData.acrylicPowder || app.activePowder.id);
   const rgb = powder.rgb;
   const isClear = (powder.id === "clear");
-  const fillAlpha = isClear ? 0.42 : 0.84;
+  const fillAlpha = isClear ? 0.42 : 0.88;
 
   acrylicCtx.save();
   acrylicCtx.setTransform(app.dpr, 0, 0, app.dpr, 0, 0);
@@ -309,6 +314,51 @@ export function getTipHalfWidth(shape) {
   }
   if (shape === "almond")   return hw * 0.52;
   if (shape === "stiletto") return hw * 0.14;
+  return hw;
+}
+
+/* Exact target nail half-width at any Y coordinate (lets Kolinsky putty taper naturally on Stiletto/Almond/Coffin) */
+export function getNailHalfWidthAtY(y) {
+  const geom = app.geom;
+  const hw = geom.nailW * 0.5;
+  if (!isAcrylicMode()) return hw;
+
+  const stressY = geom.taperStartY;
+  if (y <= stressY) return hw;
+
+  const shape = app.nailData.shape;
+  const bottom = geom.nailTopY + geom.nailLen;
+  const H = Math.max(12, bottom - stressY);
+  const vTarget = Math.max(0, Math.min(1, (y - stressY) / H));
+
+  if (shape === "almond" || shape === "stiletto") {
+    const { a, b, c } = getCurveParams(shape);
+    let lo = 0;
+    let hi = 1;
+    for (let k = 0; k < 7; k++) {
+      const mid = (lo + hi) * 0.5;
+      const v = evalBezier1D(mid, 0, a, c, 1);
+      if (v < vTarget) lo = mid;
+      else hi = mid;
+    }
+    const s = (lo + hi) * 0.5;
+    return hw * Math.max(0.14, evalBezier1D(s, 1, 1, b, 0));
+  }
+
+  if (shape === "coffin") {
+    const tipHW = getTipHalfWidth("coffin");
+    const cornerY = bottom - geom.nailW * 0.036;
+    const u = Math.max(0, Math.min(1, (y - stressY) / Math.max(12, cornerY - stressY)));
+    const ease = u < 0.14 ? (u * u) / 0.28 : (u - 0.07);
+    const norm = ease / 0.93;
+    return hw - norm * (hw - tipHW);
+  }
+
+  if (shape === "squoval" && vTarget > 0.82) {
+    const k = (vTarget - 0.82) / 0.18;
+    return hw * (1 - k * 0.18);
+  }
+
   return hw;
 }
 
@@ -662,7 +712,7 @@ export function buildRefineEdgeFromAcrylic() {
   app.fileGlint.played = false;
 }
 
-/* Sculptable acrylic region: permits cuticle spills (for damp-brush cleanup) + slight sidewall/tip overhangs (for Refine) */
+/* Sculptable acrylic region: smooth fingertip-skin curve into stress points (no horizontal shelf) + Refine overhangs */
 export function traceAcrylicSculptRegion(c) {
   const geom = app.geom;
   const shape = app.nailData.shape;
@@ -674,21 +724,22 @@ export function traceAcrylicSculptRegion(c) {
   const leftSkinX = cx - fingerHW;
   const rightSkinX = cx + fingerHW;
   const topBoxY = geom.boxY;
-  const bedSidewallY = geom.nailTopY + geom.bedLen * 0.92;
+  const skinCurveStartY = geom.nailTopY + geom.bedLen * 0.62;
+  const stressY = geom.taperStartY;
+  const ctrlY = stressY - geom.nailW * 0.06;
 
   c.beginPath();
   c.moveTo(leftSkinX, topBoxY);
   c.lineTo(rightSkinX, topBoxY);
-  c.lineTo(rightSkinX, bedSidewallY);
-  c.lineTo(rightEdgeX, bedSidewallY);
+  c.lineTo(rightSkinX, skinCurveStartY);
+  c.quadraticCurveTo(rightSkinX, ctrlY, rightEdgeX, stressY);
 
   for (let i = EDGE_POINTS - 1; i >= 0; i--) {
     const pt = getRefineOuterLimitPoint(i / (EDGE_POINTS - 1), shape);
     c.lineTo(pt.x, pt.y);
   }
 
-  c.lineTo(leftEdgeX, bedSidewallY);
-  c.lineTo(leftSkinX, bedSidewallY);
+  c.quadraticCurveTo(leftSkinX, ctrlY, leftSkinX, skinCurveStartY);
   c.closePath();
 }
 
@@ -1107,8 +1158,8 @@ export function analyzeAcrylic(wasCleaning = false) {
     const px = analyzeCtx.getImageData(0, 0, ANALYZE_W, ANALYZE_H).data;
     const prevFlooded = app.nailData.metrics.acrylicFlooded;
 
-    // 1. Cuticle/upper-sidewall skin flood check (sidewall overhangs below stress points belong to Refine)
-    const cuticleCutoffY = geom.nailTopY + geom.bedLen * 0.86;
+    // 1. Cuticle & bed-sidewall skin flood check (aligned identically with monomer wipe boundary)
+    const cuticleCutoffY = getAcrylicCuticleCutoffY();
     let floodN = 0;
     let floodX = 0;
     let floodY = 0;
@@ -1119,7 +1170,7 @@ export function analyzeAcrylic(wasCleaning = false) {
         const gx = sp % ANALYZE_W;
         const gy = Math.floor(sp / ANALYZE_W);
         const wy = geom.boxY + (gy / ANALYZE_H) * geom.boxH;
-        if (wy < cuticleCutoffY) {
+        if (wy <= cuticleCutoffY) {
           floodN++;
           floodX += gx;
           floodY += gy;
@@ -1127,7 +1178,7 @@ export function analyzeAcrylic(wasCleaning = false) {
       }
     }
 
-    const nowFlooded = floodN >= 8;
+    const nowFlooded = floodN >= 10;
     app.nailData.metrics.acrylicFlooded = nowFlooded;
 
     if (wasCleaning && prevFlooded && !nowFlooded) {
@@ -1413,7 +1464,8 @@ export function analyzeWet(wasCleaning) {
       }
     }
 
-    const nowFlooded = floodN >= 8;
+    const floodLimit = (step === "top") ? 12 : 8;
+    const nowFlooded = floodN >= floodLimit;
     app.nailData.metrics.flooded = nowFlooded;
 
     if (wasCleaning && prevFlooded && !nowFlooded) {
