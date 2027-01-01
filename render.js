@@ -1,5 +1,5 @@
 /* =========================================================================
-   HIGH-CRAFT SALON RENDERING, ACRYLIC SCULPTING & 60FPS LOOP (v1.1b2)
+   HIGH-CRAFT SALON RENDERING, GUIDED ACRYLIC ZONES & 60FPS LOOP (v1.1b3)
    ========================================================================= */
 
 import {
@@ -7,15 +7,18 @@ import {
   TOP_COATS,
   CUTICLE_SEGS,
   EDGE_POINTS,
+  MONOMER_DIP_MIN,
   CUTICLE_ANIM_MS,
   FLASH_CURE_MS,
   ACRYLIC_SET_MS,
+  ZONE_GLINT_MS,
   POT_DIP_MS,
   BUFF_ANIM_MS,
   UV_CURE_MS,
   GLINT_MS,
   RESET_ANIM_MS,
   getPowderById,
+  getAcrylicZones,
   dom,
   layers,
   app,
@@ -33,6 +36,9 @@ import {
 
 import {
   getTipWellMetrics,
+  getAcrylicZoneBounds,
+  getAcrylicZoneDropPoint,
+  clipToAcrylicZone,
   getTargetTipPoint,
   getLiveTipPoint,
   getFilePointExcess,
@@ -518,7 +524,7 @@ function drawNaturalNail() {
   ctx.restore();
 }
 
-/* Sculpted Acrylic Layer — crystal-clear glass clamping, live wet overlay & natural frosted buff haze */
+/* Sculpted Acrylic Layer — crystal-clear glass clamping, wet liquid-glass rim & frosted buff haze */
 function drawAcrylicLayer() {
   if (!isAcrylicMode()) return;
   const nailData = app.nailData;
@@ -533,7 +539,7 @@ function drawAcrylicLayer() {
 
   ensureAcrylicDomeCache();
 
-  // During live Acrylic sculpting: cap Clear Glass alpha so stacked strokes never turn milky white
+  // During live Acrylic sculpting: cap Clear Glass alpha + render crisp wet liquid-glass rim
   if (step === "acrylic" && !acrylicDone) {
     if (!app.layerHas.acrylic) return;
     const isClear = (nailData.acrylicPowder === "clear");
@@ -543,7 +549,7 @@ function drawAcrylicLayer() {
     blitPadBox(ctx, layers.acrylicCanvas);
     ctx.restore();
 
-    // Mask pre-baked 3D dome onto the sculpted acrylic (1 single source-in pass, zero gradient rebuilds)
+    // Mask pre-baked 3D dome onto the sculpted acrylic (1 single source-in pass)
     tempCtx.save();
     tempCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     clearPadBox(tempCtx);
@@ -551,17 +557,49 @@ function drawAcrylicLayer() {
     tempCtx.globalCompositeOperation = "source-in";
     blitPadBox(tempCtx, acrylicDomeCanvas);
     if (isClear) {
-      // Extra crisp glass-like sheen so Clear Glass reads clearly over the pink nail bed
-      tempCtx.fillStyle = "rgba(232, 246, 255, 0.16)";
+      tempCtx.fillStyle = "rgba(218, 240, 255, 0.22)";
       tempCtx.fillRect(geom.boxX, geom.boxY, geom.boxW, geom.boxH);
     }
     tempCtx.globalCompositeOperation = "source-over";
     tempCtx.restore();
 
     ctx.save();
-    ctx.globalAlpha = isClear ? 0.92 : 1.0;
+    ctx.globalAlpha = isClear ? 0.94 : 1.0;
     blitPadBox(ctx, layers.tempCanvas);
     ctx.restore();
+
+    // Wet liquid-glass meniscus rim on Clear Glass (and on cuticle spills for any shade)
+    if (isClear || nailData.metrics.acrylicFlooded) {
+      const fxCtx = layers.fxCtx;
+
+      // Top-left bright wet specular rim
+      fxCtx.save();
+      fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      clearPadBox(fxCtx);
+      blitPadBox(fxCtx, layers.acrylicCanvas);
+      fxCtx.globalCompositeOperation = "destination-out";
+      blitPadBox(fxCtx, layers.acrylicCanvas, 1.7, 1.7);
+      fxCtx.globalCompositeOperation = "source-in";
+      fxCtx.fillStyle = isClear ? "rgba(255, 255, 255, 0.88)" : "rgba(255, 255, 255, 0.62)";
+      fxCtx.fillRect(geom.boxX, geom.boxY, geom.boxW, geom.boxH);
+      fxCtx.globalCompositeOperation = "source-over";
+      fxCtx.restore();
+      blitPadBox(ctx, layers.fxCanvas);
+
+      // Bottom-right subtle depth rim so wet glass puddles & skin spills pop immediately
+      fxCtx.save();
+      fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      clearPadBox(fxCtx);
+      blitPadBox(fxCtx, layers.acrylicCanvas);
+      fxCtx.globalCompositeOperation = "destination-out";
+      blitPadBox(fxCtx, layers.acrylicCanvas, -1.6, -1.6);
+      fxCtx.globalCompositeOperation = "source-in";
+      fxCtx.fillStyle = isClear ? "rgba(104, 138, 166, 0.42)" : "rgba(116, 62, 54, 0.34)";
+      fxCtx.fillRect(geom.boxX, geom.boxY, geom.boxW, geom.boxH);
+      fxCtx.globalCompositeOperation = "source-over";
+      fxCtx.restore();
+      blitPadBox(ctx, layers.fxCanvas);
+    }
     return;
   }
 
@@ -601,7 +639,6 @@ function drawAcrylicLayer() {
     const hw = geom.nailW * 0.5;
     const topY = geom.nailTopY;
 
-    // Diffused chalky emery frost across the nail surface
     const frostGrad = tempCtx.createLinearGradient(cx - hw, topY, cx + hw, topY + geom.nailLen);
     const frostA = isClear ? 0.18 : 0.24;
     frostGrad.addColorStop(0.00, "rgba(252, 248, 245, " + (frostA * 0.85).toFixed(2) + ")");
@@ -610,7 +647,6 @@ function drawAcrylicLayer() {
     tempCtx.fillStyle = frostGrad;
     tempCtx.fillRect(geom.boxX, geom.boxY, geom.boxW, geom.boxH);
 
-    // Uneven micro-grain velvet dust + subtle organic diagonal scuff wisps
     if (layers.mattePattern) {
       tempCtx.fillStyle = layers.mattePattern;
       tempCtx.fillRect(geom.boxX, geom.boxY, geom.boxW, geom.boxH);
@@ -660,7 +696,6 @@ function drawAcrylicLayer() {
       ctx.restore();
     }
   } else {
-    // Smooth, buffed satin acrylic finish ready for color or direct Top Coat
     ctx.save();
     ctx.globalAlpha = isClear ? 0.55 : 0.35;
     blitPadBox(ctx, acrylicDomeCanvas);
@@ -670,25 +705,139 @@ function drawAcrylicLayer() {
   ctx.restore();
 }
 
+/* Active-zone spotlight, warm bare-spot tint (disappears under putty), target dot & completion glint */
+function drawAcrylicZoneOverlay(now) {
+  if (getStep() !== "acrylic" || app.acrylic.setAnim.active) return;
+
+  const ctx = dom.ctx;
+  const tempCtx = layers.tempCtx;
+  const geom = app.geom;
+  const dpr = app.dpr;
+  const ac = app.acrylic;
+
+  // 1. Soft pearlescent glint when a zone auto-levels and completes
+  if (ac.zoneGlint.active) {
+    const dt = Math.min(1, (now - ac.zoneGlint.start) / ZONE_GLINT_MS);
+    const wave = Math.sin(dt * Math.PI);
+
+    ctx.save();
+    clipToAcrylicZone(ctx, ac.zoneGlint.zoneIndex, 2);
+    ctx.fillStyle = "rgba(255, 252, 246, " + (wave * 0.48).toFixed(2) + ")";
+    ctx.fillRect(geom.boxX, geom.boxY, geom.boxW, geom.boxH);
+    ctx.restore();
+
+    ctx.save();
+    clipToAcrylicZone(ctx, ac.zoneGlint.zoneIndex, 0);
+    traceNailPath(ctx, "target");
+    ctx.strokeStyle = "rgba(255, 255, 255, " + (wave * 0.92).toFixed(2) + ")";
+    ctx.lineWidth = 3.0;
+    ctx.stroke();
+    ctx.restore();
+
+    if (dt >= 1) ac.zoneGlint.active = false;
+  }
+
+  const zones = getAcrylicZones();
+  const az = ac.activeZone;
+  if (az < 0 || az >= zones.length) return;
+
+  const b = getAcrylicZoneBounds(az);
+  const isClear = (app.nailData.acrylicPowder === "clear" || app.activePowder.id === "clear");
+
+  // 2. Soft warm bare-spot tint strictly inside the active zone (clears away under acrylic)
+  tempCtx.save();
+  tempCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  clearPadBox(tempCtx);
+  clipToAcrylicZone(tempCtx, az, 0);
+  tempCtx.fillStyle = isClear ? "rgba(196, 86, 108, 0.16)" : "rgba(196, 94, 110, 0.11)";
+  tempCtx.fillRect(geom.boxX, geom.boxY, geom.boxW, geom.boxH);
+  if (app.layerHas.acrylic) {
+    tempCtx.globalCompositeOperation = "destination-out";
+    blitPadBox(tempCtx, layers.acrylicCanvas);
+    tempCtx.globalCompositeOperation = "source-over";
+  }
+  tempCtx.restore();
+
+  ctx.save();
+  blitPadBox(ctx, layers.tempCanvas);
+  ctx.restore();
+
+  // 3. Delicate dashed zone divider lines inside the nail silhouette
+  ctx.save();
+  traceNailPath(ctx, "target");
+  ctx.clip();
+  ctx.setLineDash([4, 4]);
+  ctx.strokeStyle = "rgba(176, 68, 86, 0.56)";
+  ctx.lineWidth = 1.5;
+  if (b.y0 > 0.01) {
+    ctx.beginPath();
+    ctx.moveTo(geom.boxX, b.yTop);
+    ctx.lineTo(geom.boxX + geom.boxW, b.yTop);
+    ctx.stroke();
+  }
+  if (b.y1 < 0.99) {
+    ctx.beginPath();
+    ctx.moveTo(geom.boxX, b.yBot);
+    ctx.lineTo(geom.boxX + geom.boxW, b.yBot);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Subtle dashed edge highlight along the active zone's nail outline
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(geom.boxX - 4, b.yTop, geom.boxW + 8, b.yBot - b.yTop);
+  ctx.clip();
+  traceNailPath(ctx, "target");
+  ctx.setLineDash([4, 4]);
+  ctx.strokeStyle = "rgba(176, 68, 86, 0.44)";
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.restore();
+
+  // 4. Pulsing target drop dot when awaiting a bead in this zone
+  const hasLiveBead = !!(ac.liveBead && ac.liveBead.volume > 0.04);
+  if (!hasLiveBead && (ac.beadSize > 0.05 || ac.zoneCoverage < 0.30)) {
+    const drop = getAcrylicZoneDropPoint(az);
+    const pulse = 0.5 + 0.5 * Math.sin(now * 0.007);
+    const beadLoaded = ac.beadSize > 0.05;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(drop.x, drop.y, (beadLoaded ? 12 : 9) + pulse * 4, 0, Math.PI * 2);
+    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = "rgba(184, 66, 85, " + ((beadLoaded ? 0.62 : 0.36) + pulse * 0.25).toFixed(2) + ")";
+    ctx.lineWidth = beadLoaded ? 1.8 : 1.3;
+    ctx.stroke();
+
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.arc(drop.x, drop.y, beadLoaded ? 3.8 : 2.8, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(184, 66, 85, " + (beadLoaded ? "0.68" : "0.42") + ")";
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
 /* Anchored live 3D acrylic bead settling softly on the nail as you pat & pull */
 function drawLiveAcrylicBead(now) {
   if (getStep() !== "acrylic") return;
   const bead = app.acrylic.liveBead;
-  if (!bead || bead.volume <= 0.05) return;
+  if (!bead || bead.volume <= 0.04) return;
 
   const ctx = dom.ctx;
   const powder = getPowderById(bead.powderId);
   const rgb = powder.rgb;
   const isClear = (powder.id === "clear");
+  const volVis = Math.min(1, bead.volume);
   const settle = Math.min(1, (now - bead.placedAt) / 240);
   const rx = bead.r * (0.94 + settle * 0.10);
   const ry = bead.r * (0.95 + settle * 0.07);
-  const baseA = isClear ? 0.36 : 0.84;
-  const alpha = Math.min(0.92, baseA * (0.48 + bead.volume * 0.52));
+  const baseA = isClear ? 0.38 : 0.84;
+  const alpha = Math.min(0.92, baseA * (0.48 + volVis * 0.52));
 
   ctx.save();
   // Soft warm shadow underneath (lighter for Clear Glass)
-  ctx.fillStyle = "rgba(116, 78, 66, " + ((isClear ? 0.10 : 0.16) * bead.volume).toFixed(2) + ")";
+  ctx.fillStyle = "rgba(116, 78, 66, " + ((isClear ? 0.10 : 0.16) * volVis).toFixed(2) + ")";
   ctx.beginPath();
   ctx.ellipse(bead.x + 1.4, bead.y + 2.2, rx * 1.00, ry * 0.92, 0, 0, Math.PI * 2);
   ctx.fill();
@@ -699,7 +848,7 @@ function drawLiveAcrylicBead(now) {
     bead.x, bead.y, Math.max(rx, ry)
   );
   if (isClear) {
-    g.addColorStop(0.00, "rgba(255, 255, 255, " + (0.62 * bead.volume).toFixed(2) + ")");
+    g.addColorStop(0.00, "rgba(255, 255, 255, " + (0.64 * volVis).toFixed(2) + ")");
     g.addColorStop(0.42, "rgba(226, 242, 252, " + alpha.toFixed(2) + ")");
     g.addColorStop(0.80, "rgba(202, 224, 238, " + (alpha * 0.65).toFixed(2) + ")");
     g.addColorStop(1.00, "rgba(226, 242, 252, 0)");
@@ -715,7 +864,7 @@ function drawLiveAcrylicBead(now) {
   ctx.fill();
 
   // Curved wet monomer specular glint
-  ctx.fillStyle = "rgba(255, 255, 255, " + ((isClear ? 0.85 : 0.68) * bead.volume).toFixed(2) + ")";
+  ctx.fillStyle = "rgba(255, 255, 255, " + ((isClear ? 0.86 : 0.68) * volVis).toFixed(2) + ")";
   ctx.beginPath();
   ctx.ellipse(bead.x - rx * 0.26, bead.y - ry * 0.28, rx * 0.28, ry * 0.15, -0.45, 0, Math.PI * 2);
   ctx.fill();
@@ -738,7 +887,6 @@ function drawAcrylicSetAnim(now) {
   traceNailPath(ctx, "target");
   ctx.clip();
 
-  // Smoothly self-levels any thin patches into the polymerized acrylic dome
   const fillA = isClear ? (dt * 0.14) : (dt * powder.opacity * 0.55);
   ctx.fillStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + fillA.toFixed(2) + ")";
   ctx.fillRect(geom.boxX, geom.boxY, geom.boxW, geom.boxH);
@@ -765,21 +913,20 @@ function drawAcrylicPots(now) {
   const pow = app.pots.powder;
   const ac = app.acrylic;
   const activePow = app.activePowder;
-  const hasLiveBead = !!(ac.liveBead && ac.liveBead.volume > 0.06);
-  const needsMonomer = !hasLiveBead && ac.beadSize <= 0.05 && ac.monomerLevel < 0.65;
-  const needsBead = !hasLiveBead && ac.beadSize <= 0.05 && ac.monomerLevel >= 0.65;
+  const allZonesDone = ac.activeZone >= ac.zoneCount && app.nailData.metrics.acrylic >= 0.90;
+  const hasLiveBead = !!(ac.liveBead && ac.liveBead.volume > 0.04);
+  const needsMonomer = !allZonesDone && !hasLiveBead && ac.beadSize <= 0.05 && ac.monomerLevel < MONOMER_DIP_MIN;
+  const needsBead = !allZonesDone && !hasLiveBead && ac.beadSize <= 0.05 && ac.monomerLevel >= MONOMER_DIP_MIN;
 
   // --- 1. Faceted Violet Glass Monomer Dappen Dish (Bottom-Left) ---
   ctx.save();
   ctx.translate(mon.x, mon.y);
 
-  // Soft desk shadow
   ctx.fillStyle = "rgba(74, 54, 48, 0.16)";
   ctx.beginPath();
   ctx.ellipse(2.5, 4.5, mon.r * 1.04, mon.r * 0.96, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Octagonal faceted glass outer rim
   const sides = 8;
   ctx.beginPath();
   for (let i = 0; i < sides; i++) {
@@ -802,7 +949,6 @@ function drawAcrylicPots(now) {
   ctx.lineWidth = needsMonomer ? 2.1 : 1.3;
   ctx.stroke();
 
-  // Inner violet liquid monomer well
   const wellR = mon.r * 0.72;
   const liqGrad = ctx.createRadialGradient(-wellR * 0.25, -wellR * 0.25, 2, 0, 0, wellR);
   liqGrad.addColorStop(0.00, "rgba(218, 204, 252, 0.90)");
@@ -813,14 +959,12 @@ function drawAcrylicPots(now) {
   ctx.arc(0, 0, wellR, 0, Math.PI * 2);
   ctx.fill();
 
-  // Liquid meniscus specular crescent
   ctx.strokeStyle = "rgba(255, 255, 255, 0.78)";
   ctx.lineWidth = 1.6;
   ctx.beginPath();
   ctx.arc(0, 0, wellR * 0.76, -Math.PI * 0.82, -Math.PI * 0.22);
   ctx.stroke();
 
-  // Monomer ripple ring on tap
   if (ac.potAnim.active && ac.potAnim.pot === "monomer") {
     const dt = Math.min(1, (now - ac.potAnim.start) / POT_DIP_MS);
     ctx.strokeStyle = "rgba(255, 255, 255, " + ((1 - dt) * 0.88).toFixed(2) + ")";
@@ -831,7 +975,6 @@ function drawAcrylicPots(now) {
     if (dt >= 1) ac.potAnim.active = false;
   }
 
-  // Pot label pill
   ctx.font = "600 10px -apple-system, BlinkMacSystemFont, sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
@@ -843,13 +986,11 @@ function drawAcrylicPots(now) {
   ctx.save();
   ctx.translate(pow.x, pow.y);
 
-  // Soft desk shadow
   ctx.fillStyle = "rgba(74, 54, 48, 0.16)";
   ctx.beginPath();
   ctx.ellipse(2.5, 4.5, pow.r * 1.04, pow.r * 0.96, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Sleek cream/champagne jar rim
   const jarGrad = ctx.createLinearGradient(-pow.r, -pow.r, pow.r, pow.r);
   jarGrad.addColorStop(0.00, "#FFFDFB");
   jarGrad.addColorStop(0.55, "#ECE1D8");
@@ -867,7 +1008,6 @@ function drawAcrylicPots(now) {
   ctx.lineWidth = (ac.holdingPowder || needsBead) ? 2.1 : 1.3;
   ctx.stroke();
 
-  // Fine velvety powder mound inside jar
   const pWellR = pow.r * 0.77;
   const pGrad = ctx.createRadialGradient(-pWellR * 0.22, -pWellR * 0.24, 2, 0, 0, pWellR);
   pGrad.addColorStop(0.00, "#FFFFFF");
@@ -878,7 +1018,6 @@ function drawAcrylicPots(now) {
   ctx.arc(0, 0, pWellR, 0, Math.PI * 2);
   ctx.fill();
 
-  // Subtle powdery micro-grain dots
   ctx.fillStyle = "rgba(148, 118, 108, 0.16)";
   for (let d = 0; d < 10; d++) {
     const a = d * 1.9;
@@ -886,7 +1025,6 @@ function drawAcrylicPots(now) {
     ctx.fillRect(Math.cos(a) * rr, Math.sin(a) * rr, 1.3, 1.3);
   }
 
-  // Circular bead-size hold gauge around jar rim while holding
   if (ac.holdingPowder) {
     const frac = Math.max(0.08, ac.beadSize);
     ctx.strokeStyle = "#b84255";
@@ -899,7 +1037,7 @@ function drawAcrylicPots(now) {
 
   const shortNames = { clear: "Clear", cover_pink: "Pink", soft_nude: "Nude", milky_white: "Milky" };
   const labelText = ac.holdingPowder
-    ? (ac.beadSize < 0.48 ? "Small" : (ac.beadSize < 0.80 ? "Medium" : "Apex"))
+    ? (ac.beadSize < 0.54 ? "Small" : (ac.beadSize < 0.82 ? "Medium" : "Apex"))
     : (shortNames[activePow.id] || "Powder");
   ctx.font = "600 10px -apple-system, BlinkMacSystemFont, sans-serif";
   ctx.textAlign = "center";
@@ -1708,7 +1846,7 @@ function drawSmartCleanupOutline(now) {
   const showAcrylicClean = (step === "acrylic") &&
                            app.nailData.metrics.acrylicFlooded &&
                            !app.acrylic.setAnim.active &&
-                           (app.activeTool === "clean" || (app.acrylic.beadSize <= 0.05 && app.acrylic.monomerLevel >= 0.12));
+                           (app.activeTool === "clean" || (app.acrylic.beadSize <= 0.05 && app.acrylic.monomerLevel >= 0.10));
 
   app.outlineAlpha += (((showPolishClean || showAcrylicClean) ? 1 : 0) - app.outlineAlpha) * 0.16;
 
@@ -1850,7 +1988,6 @@ function drawKolinskyBrushSilhouette(c, handleLen, monomerLevel, beadSize, beadP
   const ferBotY = 46.5;
   const handleBotY = Math.max(ferBotY + 54, handleLen + 32);
 
-  // Soft cast shadow
   c.save();
   c.translate(4, 6);
   c.fillStyle = "rgba(56, 36, 28, 0.14)";
@@ -1871,7 +2008,6 @@ function drawKolinskyBrushSilhouette(c, handleLen, monomerLevel, beadSize, beadP
   c.fill();
   c.restore();
 
-  // Rosewood / Espresso Kolinsky sculpted handle
   const woodGrad = c.createLinearGradient(-5.2, 0, 5.2, 0);
   woodGrad.addColorStop(0.00, "#3A201A");
   woodGrad.addColorStop(0.32, "#7C4C3E");
@@ -1889,7 +2025,6 @@ function drawKolinskyBrushSilhouette(c, handleLen, monomerLevel, beadSize, beadP
   c.lineWidth = 0.75;
   c.stroke();
 
-  // Glossy handle highlight & rose-gold trim band
   c.fillStyle = "rgba(255, 240, 230, 0.22)";
   c.beginPath();
   c.moveTo(-2.4, ferBotY + 4);
@@ -1902,7 +2037,6 @@ function drawKolinskyBrushSilhouette(c, handleLen, monomerLevel, beadSize, beadP
   c.fillStyle = "#D8B37C";
   c.fillRect(-4.5, ferBotY + 9, 9.0, 3.2);
 
-  // Crimped champagne-silver oval ferrule
   const ferGrad = c.createLinearGradient(-5.2, 0, 5.2, 0);
   ferGrad.addColorStop(0.00, "#8B817C");
   ferGrad.addColorStop(0.34, "#F5EFEA");
@@ -1915,7 +2049,6 @@ function drawKolinskyBrushSilhouette(c, handleLen, monomerLevel, beadSize, beadP
   c.lineWidth = 0.75;
   c.stroke();
 
-  // Double ferrule crimp lines
   c.strokeStyle = "rgba(86, 74, 68, 0.42)";
   c.lineWidth = 0.75;
   c.beginPath();
@@ -1925,7 +2058,6 @@ function drawKolinskyBrushSilhouette(c, handleLen, monomerLevel, beadSize, beadP
   c.lineTo(4.8, ferBotY - 8.0);
   c.stroke();
 
-  // Tapered Kolinsky sable bristles (darken & glisten when monomer-damp)
   c.save();
   c.beginPath();
   c.moveTo(-4.7, ferTopY + 0.5);
@@ -1948,7 +2080,6 @@ function drawKolinskyBrushSilhouette(c, handleLen, monomerLevel, beadSize, beadP
   c.fillStyle = brGrad;
   c.fill();
 
-  // Wet monomer sheen streak along sable belly
   if (wet > 0.20) {
     c.save();
     c.clip();
@@ -1969,7 +2100,7 @@ function drawKolinskyBrushSilhouette(c, handleLen, monomerLevel, beadSize, beadP
     const powder = getPowderById(beadPowderId || app.activePowder.id);
     const rgb = powder.rgb;
     const isClear = (powder.id === "clear");
-    const r = 4.2 + Math.min(1, beadSize) * 7.6;
+    const r = 4.5 + Math.min(1, beadSize) * 7.8;
     const bx = bend;
     const by = 0;
 
@@ -2794,11 +2925,15 @@ function drawAutoIdleGuidance(now) {
     return;
   }
 
-  /* 4-Beat Idle Coaching for Acrylic Bead Sculpting */
+  /* Guided-Zone 4-Beat Idle Coaching for Acrylic Bead Sculpting */
   if (step === "acrylic") {
     const ac = app.acrylic;
     const mon = app.pots.monomer;
     const pow = app.pots.powder;
+    const zones = getAcrylicZones();
+    const az = ac.activeZone;
+    const curZone = (az >= 0 && az < zones.length) ? zones[az] : null;
+    const zoneLabel = curZone ? curZone.shortName : "zone";
 
     // Cuticle spill cleanup guide
     if (app.activeTool === "clean" && targets.hasAcrylicFlood) {
@@ -2821,7 +2956,7 @@ function drawAutoIdleGuidance(now) {
     }
 
     if (nailData.metrics.acrylic >= 0.90 && nailData.metrics.acrylicFlooded && targets.hasAcrylicFlood) {
-      if (ac.monomerLevel < 0.12) {
+      if (ac.monomerLevel < 0.10) {
         drawHoldRing(mon.x, mon.y, now);
         drawGuidePill(mon.x + 26, mon.y - mon.r - 22, "Tap monomer to clean cuticle");
       } else {
@@ -2844,58 +2979,68 @@ function drawAutoIdleGuidance(now) {
       return;
     }
 
-    // Coverage met and clean
+    // All zones sculpted and clean
     if (nailData.metrics.acrylic >= 0.90 && !nailData.metrics.acrylicFlooded && ac.beadSize <= 0.05) {
       drawGuidePill(geom.nailCX, Math.min(app.viewH - 22, geom.nailTopY + geom.nailLen + Math.max(32, geom.nailW * 0.24)), "Tap Set Acrylic to harden");
       ctx.restore();
       return;
     }
 
-    // Beat 4: Anchored live bead sitting on the nail — pat & pull down
-    if (ac.liveBead && ac.liveBead.volume > 0.08) {
+    // Beat 4: Anchored live bead sitting in the active zone — pull toward uncovered bare spot
+    if (ac.liveBead && ac.liveBead.volume > 0.04) {
       const b = ac.liveBead;
       const pullProg = (now * 0.0011) % 1;
-      const animY = b.y + pullProg * Math.min(34, geom.nailLen * 0.22);
+      let vx = 0;
+      let vy = Math.min(30, geom.nailLen * 0.18);
+      if (targets.hasAcrylic) {
+        const dx = targets.acrylicX - b.x;
+        const dy = targets.acrylicY - b.y;
+        const d = Math.hypot(dx, dy);
+        if (d > 10) {
+          const span = Math.min(32, d);
+          vx = (dx / d) * span;
+          vy = (dy / d) * span;
+        }
+      }
+
+      const animX = b.x + vx * pullProg;
+      const animY = b.y + vy * pullProg;
       const kOff = getToolOffset();
 
+      // Subtle directional pull arrow from bead toward uncovered zone spot
+      const ang = Math.atan2(vy, vx);
+      const ex = b.x + vx;
+      const ey = b.y + vy;
       ctx.strokeStyle = "rgba(176, 68, 86, 0.78)";
       ctx.lineWidth = 2.0;
       ctx.beginPath();
-      ctx.moveTo(b.x, b.y + 4);
-      ctx.lineTo(b.x, b.y + 26);
-      ctx.moveTo(b.x - 5, b.y + 20);
-      ctx.lineTo(b.x, b.y + 26);
-      ctx.lineTo(b.x + 5, b.y + 20);
+      ctx.moveTo(b.x, b.y);
+      ctx.lineTo(ex, ey);
+      ctx.moveTo(ex - Math.cos(ang - 0.55) * 7, ey - Math.sin(ang - 0.55) * 7);
+      ctx.lineTo(ex, ey);
+      ctx.lineTo(ex - Math.cos(ang + 0.55) * 7, ey - Math.sin(ang + 0.55) * 7);
       ctx.stroke();
 
       ctx.save();
       ctx.globalAlpha = app.idleAlpha * 0.56;
-      ctx.translate(b.x, animY);
+      ctx.translate(animX, animY);
       drawKolinskyBrushSilhouette(ctx, Math.abs(kOff.y), ac.monomerLevel, 0, b.powderId, 0.45, 0);
       ctx.restore();
 
       const ringYb = Math.min(app.viewH - 36, animY - kOff.y);
-      drawHoldRing(b.x - kOff.x, ringYb, now);
-      drawGuidePill(geom.nailCX, Math.min(app.viewH - 16, ringYb + 40), "Pat & pull through bead");
+      drawHoldRing(animX - kOff.x, ringYb, now);
+      drawGuidePill(geom.nailCX, Math.min(app.viewH - 16, ringYb + 40), "Pat & pull to fill " + zoneLabel);
       ctx.restore();
       return;
     }
 
-    // Beat 3: Bead loaded on brush — place onto uncovered zone
+    // Beat 3: Bead loaded on brush — drop onto active zone target
     if (ac.beadSize > 0.05) {
-      const tx = targets.hasAcrylic ? targets.acrylicX : geom.nailCX;
-      const ty = targets.hasAcrylic ? targets.acrylicY : geom.seamY;
+      const drop = curZone ? getAcrylicZoneDropPoint(az) : { x: geom.nailCX, y: geom.seamY };
+      const tx = (ac.zoneCoverage < 0.30 || !targets.hasAcrylic) ? drop.x : targets.acrylicX;
+      const ty = (ac.zoneCoverage < 0.30 || !targets.hasAcrylic) ? drop.y : targets.acrylicY;
       const bobY = ty + Math.sin(now * 0.0065) * 4;
       const kOff = getToolOffset();
-
-      ctx.save();
-      ctx.setLineDash([4, 3]);
-      ctx.strokeStyle = "rgba(176, 68, 86, 0.72)";
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.arc(tx, ty, geom.nailW * 0.14, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
 
       ctx.save();
       ctx.globalAlpha = app.idleAlpha * 0.62;
@@ -2905,22 +3050,22 @@ function drawAutoIdleGuidance(now) {
 
       const ringYp = Math.min(app.viewH - 36, bobY - kOff.y);
       drawHoldRing(tx - kOff.x, ringYp, now);
-      drawGuidePill(geom.nailCX, Math.min(app.viewH - 16, ringYp + 40), "Tap nail to place bead");
+      drawGuidePill(geom.nailCX, Math.min(app.viewH - 16, ringYp + 40), "Tap " + zoneLabel + " to drop bead");
       ctx.restore();
       return;
     }
 
     // Beat 1: Dry/spent brush — tap monomer dish
-    if (ac.monomerLevel < 0.65) {
+    if (ac.monomerLevel < MONOMER_DIP_MIN) {
       drawHoldRing(mon.x, mon.y, now);
-      drawGuidePill(mon.x + 34, mon.y - mon.r - 22, "Tap monomer to wet brush");
+      drawGuidePill(mon.x + 34, mon.y - mon.r - 22, "Tap monomer for " + zoneLabel);
       ctx.restore();
       return;
     }
 
     // Beat 2: Freshly monomer-dipped brush — press & hold powder jar
     drawHoldRing(pow.x, pow.y, now);
-    drawGuidePill(pow.x - 36, pow.y - pow.r - 22, "Hold powder for acrylic bead");
+    drawGuidePill(pow.x - 36, pow.y - pow.r - 22, "Hold powder for " + zoneLabel);
     ctx.restore();
     return;
   }
@@ -3328,6 +3473,7 @@ function renderStaticLayers(now, step, includePolishAndOil) {
               app.viewW + "x" + app.viewH + "x" + app.dpr + "|" +
               nailData.mode + "|" + nailData.length + "|" + nailData.shape + "|" +
               nailData.acrylicPowder + "|" + nailData.stepIndex + "|" +
+              app.acrylic.activeZone + "|" +
               (includePolishAndOil ? 1 : 0) + "|" +
               (app.activeTool === "clean" ? 1 : 0) + "|" +
               (app.topFloodPending ? 1 : 0) + (nailData.metrics.flooded ? 1 : 0) +
@@ -3407,6 +3553,7 @@ export function renderFrame(now) {
       drawPrimerGuide();
       drawOvergrownCuticle(now);
       drawFilingGuide(now);
+      drawAcrylicZoneOverlay(now);
       drawLiveAcrylicBead(now);
       drawAcrylicPots(now);
       drawBuffDustBreeze(now);
