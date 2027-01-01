@@ -1,5 +1,5 @@
 /* =========================================================================
-   HIGH-CRAFT SALON RENDERING, GUIDED ACRYLIC ZONES & 60FPS LOOP (v1.1b3)
+   HIGH-CRAFT SALON RENDERING, GUIDED ACRYLIC ZONES & 60FPS LOOP (v1.1b4)
    ========================================================================= */
 
 import {
@@ -76,15 +76,29 @@ let lastAcrylicDomeKey = "";
 
 export function buildMattePattern() {
   try {
+    const size = 64;
     const pCan = document.createElement("canvas");
-    pCan.width = 48;
-    pCan.height = 48;
+    pCan.width = size;
+    pCan.height = size;
     const pCtx = pCan.getContext("2d");
-    for (let i = 0; i < 64; i++) {
-      const x = (i * 19 + 7) % 48;
-      const y = (i * 31 + 11) % 48;
-      pCtx.fillStyle = (i % 2 === 0) ? "rgba(255, 252, 250, 0.34)" : "rgba(92, 72, 66, 0.18)";
-      pCtx.fillRect(x, y, 1.2, 1.2);
+
+    // Seeded pseudo-random fine grain (eliminates repeating diagonal striping)
+    let seed = 0x51a7c3d9;
+    const nextRand = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+
+    for (let i = 0; i < 190; i++) {
+      const x = nextRand() * size;
+      const y = nextRand() * size;
+      const r = 0.55 + nextRand() * 0.75;
+      const light = nextRand() > 0.44;
+      const alpha = light ? (0.14 + nextRand() * 0.14) : (0.08 + nextRand() * 0.09);
+      pCtx.fillStyle = light
+        ? "rgba(255, 252, 250, " + alpha.toFixed(2) + ")"
+        : "rgba(92, 72, 66, " + alpha.toFixed(2) + ")";
+      pCtx.fillRect(x, y, r, r);
     }
     layers.mattePattern = layers.tempCtx.createPattern(pCan, "repeat");
   } catch (err) {
@@ -524,7 +538,7 @@ function drawNaturalNail() {
   ctx.restore();
 }
 
-/* Sculpted Acrylic Layer — crystal-clear glass clamping, wet liquid-glass rim & frosted buff haze */
+/* Sculpted Acrylic Layer — cohesive wet putty meniscus, crystal Clear Glass & natural frosted haze */
 function drawAcrylicLayer() {
   if (!isAcrylicMode()) return;
   const nailData = app.nailData;
@@ -539,10 +553,11 @@ function drawAcrylicLayer() {
 
   ensureAcrylicDomeCache();
 
-  // During live Acrylic sculpting: cap Clear Glass alpha + render crisp wet liquid-glass rim
+  // During live Acrylic sculpting: cap Clear Glass alpha + render wet glossy putty rim
   if (step === "acrylic" && !acrylicDone) {
     if (!app.layerHas.acrylic) return;
     const isClear = (nailData.acrylicPowder === "clear");
+    const flooded = nailData.metrics.acrylicFlooded;
 
     ctx.save();
     ctx.globalAlpha = isClear ? 0.34 : 1.0;
@@ -568,38 +583,40 @@ function drawAcrylicLayer() {
     blitPadBox(ctx, layers.tempCanvas);
     ctx.restore();
 
-    // Wet liquid-glass meniscus rim on Clear Glass (and on cuticle spills for any shade)
-    if (isClear || nailData.metrics.acrylicFlooded) {
-      const fxCtx = layers.fxCtx;
+    // Wet cohesive putty meniscus rim (crisp liquid-glass on Clear, glossy wet edge on pigmented shades)
+    const fxCtx = layers.fxCtx;
 
-      // Top-left bright wet specular rim
-      fxCtx.save();
-      fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      clearPadBox(fxCtx);
-      blitPadBox(fxCtx, layers.acrylicCanvas);
-      fxCtx.globalCompositeOperation = "destination-out";
-      blitPadBox(fxCtx, layers.acrylicCanvas, 1.7, 1.7);
-      fxCtx.globalCompositeOperation = "source-in";
-      fxCtx.fillStyle = isClear ? "rgba(255, 255, 255, 0.88)" : "rgba(255, 255, 255, 0.62)";
-      fxCtx.fillRect(geom.boxX, geom.boxY, geom.boxW, geom.boxH);
-      fxCtx.globalCompositeOperation = "source-over";
-      fxCtx.restore();
-      blitPadBox(ctx, layers.fxCanvas);
+    // Top-left bright wet specular edge
+    fxCtx.save();
+    fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    clearPadBox(fxCtx);
+    blitPadBox(fxCtx, layers.acrylicCanvas);
+    fxCtx.globalCompositeOperation = "destination-out";
+    blitPadBox(fxCtx, layers.acrylicCanvas, 1.6, 1.6);
+    fxCtx.globalCompositeOperation = "source-in";
+    fxCtx.fillStyle = isClear
+      ? "rgba(255, 255, 255, 0.88)"
+      : (flooded ? "rgba(255, 255, 255, 0.66)" : "rgba(255, 253, 250, 0.44)");
+    fxCtx.fillRect(geom.boxX, geom.boxY, geom.boxW, geom.boxH);
+    fxCtx.globalCompositeOperation = "source-over";
+    fxCtx.restore();
+    blitPadBox(ctx, layers.fxCanvas);
 
-      // Bottom-right subtle depth rim so wet glass puddles & skin spills pop immediately
-      fxCtx.save();
-      fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      clearPadBox(fxCtx);
-      blitPadBox(fxCtx, layers.acrylicCanvas);
-      fxCtx.globalCompositeOperation = "destination-out";
-      blitPadBox(fxCtx, layers.acrylicCanvas, -1.6, -1.6);
-      fxCtx.globalCompositeOperation = "source-in";
-      fxCtx.fillStyle = isClear ? "rgba(104, 138, 166, 0.42)" : "rgba(116, 62, 54, 0.34)";
-      fxCtx.fillRect(geom.boxX, geom.boxY, geom.boxW, geom.boxH);
-      fxCtx.globalCompositeOperation = "source-over";
-      fxCtx.restore();
-      blitPadBox(ctx, layers.fxCanvas);
-    }
+    // Bottom-right subtle thickness shadow so wet putty puddles & skin spills read immediately
+    fxCtx.save();
+    fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    clearPadBox(fxCtx);
+    blitPadBox(fxCtx, layers.acrylicCanvas);
+    fxCtx.globalCompositeOperation = "destination-out";
+    blitPadBox(fxCtx, layers.acrylicCanvas, -1.5, -1.5);
+    fxCtx.globalCompositeOperation = "source-in";
+    fxCtx.fillStyle = isClear
+      ? "rgba(104, 138, 166, 0.42)"
+      : (flooded ? "rgba(116, 62, 54, 0.34)" : "rgba(124, 78, 70, 0.20)");
+    fxCtx.fillRect(geom.boxX, geom.boxY, geom.boxW, geom.boxH);
+    fxCtx.globalCompositeOperation = "source-over";
+    fxCtx.restore();
+    blitPadBox(ctx, layers.fxCanvas);
     return;
   }
 
@@ -629,7 +646,7 @@ function drawAcrylicLayer() {
   // Pre-baked 3D C-curve & apex highlight
   blitPadBox(ctx, acrylicDomeCanvas);
 
-  // Before Buff finishes, freshly filed acrylic shows soft frosted haze (never harsh pinstripes)
+  // Before Buff finishes, freshly filed acrylic shows soft diffused chalky frost (zero stripe artifacts)
   if (!nailData.phases.prep.buffDone) {
     tempCtx.save();
     tempCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -640,33 +657,37 @@ function drawAcrylicLayer() {
     const topY = geom.nailTopY;
 
     const frostGrad = tempCtx.createLinearGradient(cx - hw, topY, cx + hw, topY + geom.nailLen);
-    const frostA = isClear ? 0.18 : 0.24;
-    frostGrad.addColorStop(0.00, "rgba(252, 248, 245, " + (frostA * 0.85).toFixed(2) + ")");
-    frostGrad.addColorStop(0.45, "rgba(255, 252, 250, " + (frostA * 1.15).toFixed(2) + ")");
+    const frostA = isClear ? 0.20 : 0.26;
+    frostGrad.addColorStop(0.00, "rgba(252, 248, 245, " + (frostA * 0.88).toFixed(2) + ")");
+    frostGrad.addColorStop(0.45, "rgba(255, 252, 250, " + (frostA * 1.12).toFixed(2) + ")");
     frostGrad.addColorStop(1.00, "rgba(248, 243, 240, " + (frostA * 0.90).toFixed(2) + ")");
     tempCtx.fillStyle = frostGrad;
     tempCtx.fillRect(geom.boxX, geom.boxY, geom.boxW, geom.boxH);
+
+    // Subtle uneven chalky filing patches across apex & free edge
+    const clouds = [
+      { ox: -0.22, oy: 0.28, rx: 0.48, ry: 0.18, a: 0.13 },
+      { ox:  0.18, oy: 0.54, rx: 0.52, ry: 0.22, a: 0.14 },
+      { ox: -0.10, oy: 0.78, rx: 0.44, ry: 0.17, a: 0.12 }
+    ];
+    for (let k = 0; k < clouds.length; k++) {
+      const cl = clouds[k];
+      const gx = cx + cl.ox * hw;
+      const gy = topY + cl.oy * geom.nailLen;
+      const rad = Math.max(geom.nailW * cl.rx, geom.nailLen * cl.ry);
+      const cg = tempCtx.createRadialGradient(gx, gy, rad * 0.10, gx, gy, rad);
+      cg.addColorStop(0.0, "rgba(255, 253, 250, " + cl.a.toFixed(2) + ")");
+      cg.addColorStop(1.0, "rgba(255, 253, 250, 0)");
+      tempCtx.fillStyle = cg;
+      tempCtx.beginPath();
+      tempCtx.arc(gx, gy, rad, 0, Math.PI * 2);
+      tempCtx.fill();
+    }
 
     if (layers.mattePattern) {
       tempCtx.fillStyle = layers.mattePattern;
       tempCtx.fillRect(geom.boxX, geom.boxY, geom.boxW, geom.boxH);
     }
-
-    tempCtx.save();
-    tempCtx.lineCap = "round";
-    for (let k = 0; k < 14; k++) {
-      const fx = cx - hw * 0.72 + ((k * 43 + 17) % 100) / 100 * (geom.nailW * 0.72);
-      const fy = topY + geom.nailW * 0.14 + ((k * 61 + 11) % 100) / 100 * (geom.nailLen * 0.74);
-      const len = geom.nailW * (0.14 + (k % 3) * 0.06);
-      const ang = (k % 2 === 0 ? 0.28 : -0.22) + ((k % 5) - 2) * 0.06;
-      tempCtx.strokeStyle = (k % 2 === 0) ? "rgba(255, 253, 250, 0.16)" : "rgba(186, 168, 160, 0.11)";
-      tempCtx.lineWidth = 1.6 + (k % 3) * 0.7;
-      tempCtx.beginPath();
-      tempCtx.moveTo(fx - Math.cos(ang) * len * 0.5, fy - Math.sin(ang) * len * 0.5);
-      tempCtx.lineTo(fx + Math.cos(ang) * len * 0.5, fy + Math.sin(ang) * len * 0.5);
-      tempCtx.stroke();
-    }
-    tempCtx.restore();
 
     if (step === "buff") {
       tempCtx.globalCompositeOperation = "destination-out";
@@ -696,6 +717,7 @@ function drawAcrylicLayer() {
       ctx.restore();
     }
   } else {
+    // Smooth, buffed satin acrylic finish ready for color or direct Top Coat
     ctx.save();
     ctx.globalAlpha = isClear ? 0.55 : 0.35;
     blitPadBox(ctx, acrylicDomeCanvas);
@@ -832,8 +854,8 @@ function drawLiveAcrylicBead(now) {
   const settle = Math.min(1, (now - bead.placedAt) / 240);
   const rx = bead.r * (0.94 + settle * 0.10);
   const ry = bead.r * (0.95 + settle * 0.07);
-  const baseA = isClear ? 0.38 : 0.84;
-  const alpha = Math.min(0.92, baseA * (0.48 + volVis * 0.52));
+  const baseA = isClear ? 0.38 : 0.88;
+  const alpha = Math.min(0.95, baseA * (0.52 + volVis * 0.48));
 
   ctx.save();
   // Soft warm shadow underneath (lighter for Clear Glass)
@@ -842,20 +864,20 @@ function drawLiveAcrylicBead(now) {
   ctx.ellipse(bead.x + 1.4, bead.y + 2.2, rx * 1.00, ry * 0.92, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Plump self-leveling 3D putty mound blending cleanly into the acrylic layer
+  // Plump self-leveling 3D putty mound with cohesive glossy rim
   const g = ctx.createRadialGradient(
-    bead.x - rx * 0.26, bead.y - ry * 0.26, rx * 0.08,
+    bead.x - rx * 0.24, bead.y - ry * 0.24, rx * 0.08,
     bead.x, bead.y, Math.max(rx, ry)
   );
   if (isClear) {
     g.addColorStop(0.00, "rgba(255, 255, 255, " + (0.64 * volVis).toFixed(2) + ")");
-    g.addColorStop(0.42, "rgba(226, 242, 252, " + alpha.toFixed(2) + ")");
-    g.addColorStop(0.80, "rgba(202, 224, 238, " + (alpha * 0.65).toFixed(2) + ")");
+    g.addColorStop(0.45, "rgba(226, 242, 252, " + alpha.toFixed(2) + ")");
+    g.addColorStop(0.84, "rgba(202, 224, 238, " + (alpha * 0.72).toFixed(2) + ")");
     g.addColorStop(1.00, "rgba(226, 242, 252, 0)");
   } else {
-    g.addColorStop(0.00, "rgba(255, 253, 252, " + Math.min(0.95, alpha + 0.10).toFixed(2) + ")");
-    g.addColorStop(0.44, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + alpha.toFixed(2) + ")");
-    g.addColorStop(0.84, "rgba(" + Math.max(0, rgb[0] - 20) + "," + Math.max(0, rgb[1] - 18) + "," + Math.max(0, rgb[2] - 16) + "," + (alpha * 0.72).toFixed(2) + ")");
+    g.addColorStop(0.00, "rgba(255, 253, 252, " + Math.min(0.96, alpha + 0.08).toFixed(2) + ")");
+    g.addColorStop(0.50, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + alpha.toFixed(2) + ")");
+    g.addColorStop(0.86, "rgba(" + Math.max(0, rgb[0] - 20) + "," + Math.max(0, rgb[1] - 18) + "," + Math.max(0, rgb[2] - 16) + "," + (alpha * 0.80).toFixed(2) + ")");
     g.addColorStop(1.00, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0)");
   }
   ctx.fillStyle = g;
@@ -864,7 +886,7 @@ function drawLiveAcrylicBead(now) {
   ctx.fill();
 
   // Curved wet monomer specular glint
-  ctx.fillStyle = "rgba(255, 255, 255, " + ((isClear ? 0.86 : 0.68) * volVis).toFixed(2) + ")";
+  ctx.fillStyle = "rgba(255, 255, 255, " + ((isClear ? 0.86 : 0.72) * volVis).toFixed(2) + ")";
   ctx.beginPath();
   ctx.ellipse(bead.x - rx * 0.26, bead.y - ry * 0.28, rx * 0.28, ry * 0.15, -0.45, 0, Math.PI * 2);
   ctx.fill();
