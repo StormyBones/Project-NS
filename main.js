@@ -1,5 +1,5 @@
 /* =========================================================================
-   UNDO STACK, MODE/LENGTH SWITCHING, ACRYLIC FLOW, UV CURE & BOOTSTRAP (v1.1b)
+   UNDO STACK, MODE/LENGTH SWITCHING, GUIDED ACRYLIC FLOW & BOOTSTRAP (v1.1b3)
    ========================================================================= */
 
 import {
@@ -10,6 +10,7 @@ import {
   CUTICLE_SEGS,
   EDGE_POINTS,
   MAX_UNDO,
+  getAcrylicZones,
   createFreshNailData,
   dom,
   layers,
@@ -79,6 +80,7 @@ function goToStep(stepName) {
 }
 
 function resetAcrylicRuntime() {
+  const zones = getAcrylicZones();
   app.acrylic.monomerLevel = 0;
   app.acrylic.beadSize = 0;
   app.acrylic.beadPowderId = app.activePowder.id;
@@ -86,6 +88,11 @@ function resetAcrylicRuntime() {
   app.acrylic.powderHoldStart = 0;
   app.acrylic.potAnim = { active: false, pot: null, start: 0 };
   app.acrylic.liveBead = null;
+  app.acrylic.activeZone = 0;
+  app.acrylic.zoneCount = zones.length;
+  app.acrylic.zonesDone = zones.map(() => false);
+  app.acrylic.zoneCoverage = 0;
+  app.acrylic.zoneGlint = { active: false, zoneIndex: 0, start: 0 };
   app.acrylic.setAnim = { active: false, start: 0 };
 }
 
@@ -134,7 +141,10 @@ function pushUndo() {
         beadSize: app.acrylic.beadSize,
         beadPowderId: app.acrylic.beadPowderId,
         monomerLevel: app.acrylic.monomerLevel,
-        acrylicPowder: nailData.acrylicPowder
+        acrylicPowder: nailData.acrylicPowder,
+        activeZone: app.acrylic.activeZone,
+        zonesDone: app.acrylic.zonesDone.slice(),
+        zoneCoverage: app.acrylic.zoneCoverage
       };
     }
   } else if (step === "refine") {
@@ -216,7 +226,11 @@ function performUndo() {
     app.acrylic.beadPowderId = snap.beadPowderId || app.activePowder.id;
     if (typeof snap.monomerLevel === "number") app.acrylic.monomerLevel = snap.monomerLevel;
     if (snap.acrylicPowder) app.nailData.acrylicPowder = snap.acrylicPowder;
-    analyzeAcrylic(false);
+    if (typeof snap.activeZone === "number") app.acrylic.activeZone = snap.activeZone;
+    if (Array.isArray(snap.zonesDone)) app.acrylic.zonesDone = snap.zonesDone.slice();
+    if (typeof snap.zoneCoverage === "number") app.acrylic.zoneCoverage = snap.zoneCoverage;
+    app.acrylic.zoneGlint.active = false;
+    analyzeAcrylic(true);
     updateUI();
   } else if (snap.step === "refine") {
     app.nailData.refineEdge = snap.refineEdge.slice();
@@ -303,10 +317,10 @@ function clearLayerBuffers() {
 
 function clearAllForReset() {
   app.activePowder = ACRYLIC_POWDERS[1];
-  clearLayerBuffers();
   const prevMode = app.nailData.mode;
   const prevLen = app.nailData.length;
   app.nailData = createFreshNailData(prevMode, prevLen);
+  clearLayerBuffers();
   app.activeTool = "pusher";
   app.activePolish = POLISHES[0];
 
@@ -322,8 +336,8 @@ function setMode(nextMode) {
   if (app.nailData.mode === nextMode) return;
 
   app.activePowder = ACRYLIC_POWDERS[1];
-  clearLayerBuffers();
   app.nailData = createFreshNailData(nextMode, app.nailData.length);
+  clearLayerBuffers();
   app.activeTool = "pusher";
   computeGeometry();
   app.nailData.tip.offsetY = getInitialTipOffsetY();
@@ -352,6 +366,7 @@ function setLength(nextLength) {
     app.nailData.shape = "coffin";
   }
 
+  resetAcrylicRuntime();
   computeGeometry();
 
   // Re-anchor existing painted glue onto the rescaled natural plate if length changes mid-step
@@ -506,6 +521,7 @@ function onNextClick() {
     nailData.metrics.acrylicFlooded = false;
     nailData.acrylicPowder = app.activePowder.id;
     resetAcrylicRuntime();
+    buildMasks();
 
     app.undoStack = [];
     app.outlineAlpha = 0;
@@ -525,6 +541,7 @@ function onNextClick() {
     commitLiveBead();
     app.acrylic.beadSize = 0;
     app.acrylic.holdingPowder = false;
+    app.acrylic.zoneGlint.active = false;
     app.ptr.down = false;
     app.ptr.visible = false;
     app.acrylic.setAnim = { active: true, start: performance.now() };
@@ -681,6 +698,7 @@ function completeFlashCure() {
 function completeAcrylicSet() {
   const nailData = app.nailData;
   app.acrylic.setAnim.active = false;
+  app.acrylic.zoneGlint.active = false;
   app.acrylic.liveBead = null;
   app.acrylic.beadSize = 0;
   app.acrylic.monomerLevel = 0;
