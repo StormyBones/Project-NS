@@ -1,5 +1,5 @@
 /* =========================================================================
-   TACTILE TOOL PHYSICS, CREAMY ACRYLIC PUTTY & POINTER HANDLING (v1.1b4)
+   TACTILE TOOL PHYSICS, CONTINUOUS PUTTY RIBBON & POINTER HANDLING (v1.1b5)
    ========================================================================= */
 
 import {
@@ -8,7 +8,6 @@ import {
   EDGE_POINTS,
   ANALYZE_MS,
   UI_THROTTLE_MS,
-  BEAD_HOLD_MAX_MS,
   MONOMER_DIP_MIN,
   getPowderById,
   getAcrylicZones,
@@ -91,11 +90,24 @@ function isPointInCuticleSkin(x, y, pad = 0) {
   return y < archY + pad;
 }
 
-/* Smoothly scales acrylic putty width along tapered tips while staying generous across the nail bed */
-function getAcrylicWidthScale(y) {
+/* Exact putty half-width matched 1:1 with the visible flattened Kolinsky sable belly */
+export function getAcrylicBrushRadius(y, splay = 0.5) {
+  const geom = app.geom;
   const localW = getNailHalfWidthAtY(y) * 2;
-  const ratio = localW / Math.max(1, app.geom.nailW);
-  return Math.max(0.42, Math.min(1.0, ratio * 0.95 + 0.14));
+  const ratio = localW / Math.max(1, geom.nailW);
+  const wScale = Math.max(0.46, Math.min(1.0, ratio * 0.92 + 0.14));
+  const sp = Math.max(0, Math.min(1, splay));
+  return Math.max(5.5, geom.nailW * (0.105 + sp * 0.025) * wScale);
+}
+
+/* Auto-sized bead for the current zone on a single tap of the powder jar */
+function getZoneBeadSize(zoneIndex) {
+  const zones = getAcrylicZones();
+  const idx = Math.max(0, Math.min(zones.length - 1, zoneIndex || 0));
+  const id = zones[idx].id;
+  if (id === "cuticle") return 0.58;
+  if (id === "apex" || id === "mid") return 0.92;
+  return 0.82;
 }
 
 /* True when a point lies within or just bordering the active sculpting zone */
@@ -129,7 +141,7 @@ export function spawnOilSparkle(x, y) {
 }
 
 /* =========================================================================
-   ACRYLIC SCULPTING: CORNER POTS, CREAMY PUTTY & SKIN-PROTECTED WIPE
+   ACRYLIC SCULPTING: 1-TAP POTS, CONTINUOUS PUTTY RIBBON & SKIN WIPE
    ========================================================================= */
 function hitTestPot(pt) {
   if (getStep() !== "acrylic") return null;
@@ -140,33 +152,43 @@ function hitTestPot(pt) {
   return null;
 }
 
-function stampAcrylicDollop(x, y, rx, ry, angle, powder, strength) {
+/* Smooth continuous rounded-capsule putty stroke (zero polka-dot stamps or airbrush halo) */
+function strokeAcrylicRibbon(x0, y0, x1, y1, radius, powder, strength = 1.0) {
   const acrylicCtx = layers.acrylicCtx;
   const rgb = powder.rgb;
   const isClear = (powder.id === "clear");
-  const coreAlpha = Math.max(0.28, Math.min(0.95, (isClear ? 0.44 : 0.88) * strength));
-  const rimAlpha  = coreAlpha * 0.90;
-  const rMax = Math.max(rx, ry);
+  const coreAlpha = Math.max(0.32, Math.min(0.95, (isClear ? 0.56 : 0.90) * strength));
+  const softAlpha = coreAlpha * 0.45;
+  const coreW = Math.max(7.5, radius * 2.0);
+  const softW = coreW + 2.6;
 
   acrylicCtx.save();
   acrylicCtx.setTransform(app.dpr, 0, 0, app.dpr, 0, 0);
   traceAcrylicSculptRegion(acrylicCtx);
   acrylicCtx.clip();
+  acrylicCtx.lineCap = "round";
+  acrylicCtx.lineJoin = "round";
 
-  acrylicCtx.translate(x, y);
-  acrylicCtx.rotate(angle);
-  acrylicCtx.scale(rx / Math.max(1, rMax), ry / Math.max(1, rMax));
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const isDot = Math.hypot(dx, dy) < 0.4;
 
-  // Dense cohesive putty core with tight smooth shoulder (eliminates airbrush halos)
-  const grad = acrylicCtx.createRadialGradient(0, 0, rMax * 0.72, 0, 0, rMax);
-  grad.addColorStop(0.00, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + coreAlpha.toFixed(3) + ")");
-  grad.addColorStop(0.55, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + rimAlpha.toFixed(3) + ")");
-  grad.addColorStop(1.00, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0)");
-
-  acrylicCtx.fillStyle = grad;
+  // Tight creamy outer shoulder
+  acrylicCtx.strokeStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + softAlpha.toFixed(3) + ")";
+  acrylicCtx.lineWidth = softW;
   acrylicCtx.beginPath();
-  acrylicCtx.arc(0, 0, rMax, 0, Math.PI * 2);
-  acrylicCtx.fill();
+  acrylicCtx.moveTo(x0, y0);
+  acrylicCtx.lineTo(isDot ? x0 + 0.1 : x1, isDot ? y0 + 0.1 : y1);
+  acrylicCtx.stroke();
+
+  // Dense cohesive putty core matching the visible flattened sable belly
+  acrylicCtx.strokeStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + coreAlpha.toFixed(3) + ")";
+  acrylicCtx.lineWidth = coreW;
+  acrylicCtx.beginPath();
+  acrylicCtx.moveTo(x0, y0);
+  acrylicCtx.lineTo(isDot ? x0 + 0.1 : x1, isDot ? y0 + 0.1 : y1);
+  acrylicCtx.stroke();
+
   acrylicCtx.restore();
 
   app.layerHas.acrylic = true;
@@ -177,29 +199,20 @@ function stampAcrylicDollop(x, y, rx, ry, angle, powder, strength) {
 export function commitLiveBead() {
   const bead = app.acrylic.liveBead;
   if (!bead) return;
-  if (bead.volume > 0.06) {
+  if (bead.volume > 0.22) {
     const powder = getPowderById(bead.powderId);
-    stampAcrylicDollop(
-      bead.x,
-      bead.y,
-      bead.r * 1.02,
-      bead.r * 0.98,
-      0,
-      powder,
-      Math.min(1, 0.65 + bead.volume * 0.35)
-    );
+    strokeAcrylicRibbon(bead.x, bead.y, bead.x, bead.y, bead.r * 0.96, powder, 0.90);
   }
   app.acrylic.liveBead = null;
   brushCarry = 0;
   markRenderDirty();
 }
 
-/* Called every frame from render.js while user holds the bottom-right powder jar */
-export function updateAcrylicHold(now) {
-  const ac = app.acrylic;
-  if (!ac.holdingPowder) return;
-  const elapsed = Math.max(0, now - ac.powderHoldStart);
-  ac.beadSize = Math.min(1.0, 0.36 + (elapsed / BEAD_HOLD_MAX_MS) * 0.64);
+/* Kept exported for render-loop compatibility (powder is now a snappy 1-tap dip) */
+export function updateAcrylicHold() {
+  if (app.acrylic.holdingPowder) {
+    app.acrylic.holdingPowder = false;
+  }
 }
 
 function handlePotPress(potName, now) {
@@ -238,20 +251,22 @@ function handlePotPress(potName, now) {
     return;
   }
 
+  // Snappy 1-tap powder pickup auto-sized to the active zone
   commitLiveBead();
-  ac.holdingPowder = true;
-  ac.powderHoldStart = now;
+  ac.holdingPowder = false;
   ac.beadPowderId = app.activePowder.id;
-  ac.beadSize = 0.36;
+  ac.beadSize = getZoneBeadSize(ac.activeZone);
+  // Absorbs monomer into the bead (keeps brush damp for this zone, prompts fresh dip for next zone)
+  ac.monomerLevel = 0.46;
   ac.potAnim = { active: true, pot: "powder", start: now };
 
   const pow = app.pots.powder;
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 5; i++) {
     spawnDust(
       pow.x + (Math.random() - 0.5) * 18,
       pow.y - 8,
-      (Math.random() - 0.5) * 0.8,
-      -0.6 - Math.random() * 0.7,
+      (Math.random() - 0.5) * 0.9,
+      -0.6 - Math.random() * 0.8,
       1.3 + Math.random() * 1.4,
       "white"
     );
@@ -272,19 +287,19 @@ function placeAcrylicBead(x, y) {
 
   commitLiveBead();
   const powder = getPowderById(ac.beadPowderId || app.activePowder.id);
-  const size = Math.max(0.32, Math.min(1.0, ac.beadSize));
-  const wScale = getAcrylicWidthScale(y);
-  const maxR = geom.nailW * (0.155 + size * 0.095) * (0.64 + 0.36 * wScale);
+  const size = Math.max(0.45, Math.min(1.0, ac.beadSize));
+  const brushR = getAcrylicBrushRadius(y, 0.55);
+  const maxR = brushR * (1.02 + size * 0.24);
 
-  // Anchor the plump bead right under the Kolinsky brush contact point
-  stampAcrylicDollop(x, y, maxR * 0.92, maxR * 0.88, 0, powder, 0.92);
+  // Drop a cohesive initial putty dollop sized cleanly to the brush
+  strokeAcrylicRibbon(x, y, x, y, maxR * 0.94, powder, 0.94);
 
   ac.liveBead = {
     x,
     y,
     r: maxR,
     maxR,
-    volume: 0.74 + size * 0.46,
+    volume: 1.0,
     workability: 1.0,
     powderId: powder.id,
     zoneIndex: ac.activeZone,
@@ -292,18 +307,17 @@ function placeAcrylicBead(x, y) {
   };
 
   ac.beadSize = 0;
-  // Keeps brush damp for sculpting this zone, then requires a fresh monomer dip for the next bead
-  ac.monomerLevel = 0.40;
+  ac.monomerLevel = 0.42;
   app.nailData.acrylicPowder = powder.id;
   app.nailData.phases.acrylic.powderId = powder.id;
 
-  // Prime brush belly so drop-and-drag flows immediately in one fluid motion
+  // Prime brush belly so dropping + immediately dragging glides smoothly in one fluid motion
   workingLiveBead = true;
-  brushCarry = 0.86;
+  brushCarry = 1.0;
   brushCarryPowderId = powder.id;
 
   const now = performance.now();
-  if (now - app.lastAnalyzeAt >= 320) {
+  if (now - app.lastAnalyzeAt >= 280) {
     app.lastAnalyzeAt = now;
     analyzeAcrylic(false);
     if (!app.acrylic.liveBead) {
@@ -314,114 +328,83 @@ function placeAcrylicBead(x, y) {
   return true;
 }
 
-/* Short press on or near the anchored bead (or inside active zone) pats & widens putty outward */
+/* Short tap on/near the bead or inside active zone gently pats & melts the bead outward */
 function patLiveBead(x, y) {
   const bead = app.acrylic.liveBead;
-  if (!bead || bead.volume <= 0.04) return false;
+  if (!bead) return false;
   const d = Math.hypot(x - bead.x, y - bead.y);
   const inZone = isPointInActiveZoneBand(x, y);
-  if (d > bead.r * 2.15 && !inZone) return false;
+  if (d > bead.r * 2.2 && !inZone) return false;
 
   const powder = getPowderById(bead.powderId);
-  const volNorm = Math.min(1, bead.volume);
-  const px = (d <= bead.r * 2.15) ? (bead.x + (x - bead.x) * 0.76) : x;
-  const py = (d <= bead.r * 2.15) ? (bead.y + (y - bead.y) * 0.76) : y;
-  const wScale = getAcrylicWidthScale(py);
-  const patR = Math.max(app.geom.nailW * 0.105, bead.r * (0.82 + volNorm * 0.14)) * (0.54 + 0.46 * wScale);
+  const px = (d <= bead.r * 1.4) ? (bead.x + (x - bead.x) * 0.72) : x;
+  const py = (d <= bead.r * 1.4) ? (bead.y + (y - bead.y) * 0.72) : y;
+  const patR = getAcrylicBrushRadius(py, 0.75);
 
-  stampAcrylicDollop(px, py, patR * 1.12, patR * 0.86, app.ptr.angle * 0.24, powder, 0.86);
+  strokeAcrylicRibbon(px, py, px, py, patR, powder, 0.90);
 
-  // Subtle anchored squish (stays planted instead of chasing the brush)
-  if (d <= bead.r * 2.15) {
+  // Bead visibly flattens down into the nail, staying workable (floor 0.18) until the zone finishes
+  if (d <= bead.r * 2.2) {
     bead.x += (px - bead.x) * 0.10;
     bead.y += (py - bead.y) * 0.10;
   }
-  bead.volume = Math.max(0.04, bead.volume - 0.055);
-  bead.r = Math.max(app.geom.nailW * 0.078, bead.maxR * (0.46 + 0.54 * Math.min(1, bead.volume)));
+  bead.volume = Math.max(0.18, bead.volume - 0.14);
+  bead.r = Math.max(app.geom.nailW * 0.06, bead.maxR * (0.35 + 0.65 * bead.volume));
 
-  // Load bristles generously so turning any pat into a pull spreads smoothly
-  brushCarry = Math.min(1.0, 0.74 + Math.min(1, bead.volume) * 0.26);
+  brushCarry = 1.0;
   brushCarryPowderId = bead.powderId;
-
-  if (bead.volume <= 0.05) {
-    app.acrylic.liveBead = null;
-  }
   return true;
 }
 
-/* Dragging through the anchored bead OR spread putty inside the active zone feathers a cohesive creamy wave */
+/* Continuous gliding putty ribbon under the flattened Kolinsky belly (never starves mid-zone) */
 function pullLiveBead(x0, y0, x1, y1) {
   const bead = app.acrylic.liveBead;
+  if (!bead) return;
   const dx = x1 - x0;
   const dy = y1 - y0;
   const dist = Math.hypot(dx, dy);
-  if (dist < 1.0) return;
+  if (dist < 0.75) return;
 
-  const geom = app.geom;
-  let touchingBead = false;
   const inZone = isPointInActiveZoneBand(x1, y1) || isPointInActiveZoneBand(x0, y0);
+  const midX = (x0 + x1) * 0.5;
+  const midY = (y0 + y1) * 0.5;
+  const dBead = Math.min(
+    Math.hypot(x1 - bead.x, y1 - bead.y),
+    Math.hypot(midX - bead.x, midY - bead.y)
+  );
+  const nearBead = dBead <= (bead.r * 1.8 + app.geom.nailW * 0.08);
 
-  if (bead && bead.volume > 0.04) {
-    const midX = (x0 + x1) * 0.5;
-    const midY = (y0 + y1) * 0.5;
-    const dBead = Math.min(
-      Math.hypot(x1 - bead.x, y1 - bead.y),
-      Math.hypot(midX - bead.x, midY - bead.y)
-    );
-    const pickupR = bead.r * 1.55 + geom.nailW * 0.08;
+  if (nearBead || inZone) {
+    // Melt the 3D bead mound smoothly down into the flat acrylic surface as you glide (floor 0.18)
+    const melt = Math.min(0.12, dist * (nearBead ? 0.0055 : 0.0028));
+    bead.volume = Math.max(0.18, bead.volume - melt);
+    bead.r = Math.max(app.geom.nailW * 0.06, bead.maxR * (0.35 + 0.65 * bead.volume));
 
-    if (dBead <= pickupR) {
-      touchingBead = true;
-      const pullAmt = Math.min(bead.volume, 0.015 + dist * 0.0022);
-      bead.volume = Math.max(0, bead.volume - pullAmt);
-      brushCarry = Math.min(1.0, Math.max(brushCarry, 0.84) + pullAmt * 0.9);
-      brushCarryPowderId = bead.powderId;
-
-      const nudge = Math.min(0.08, dist * 0.0032);
+    if (nearBead && bead.volume > 0.22) {
+      const nudge = Math.min(0.08, dist * 0.0028);
       bead.x += (x1 - bead.x) * nudge;
       bead.y += (y1 - bead.y) * nudge;
-      bead.r = Math.max(geom.nailW * 0.075, bead.maxR * (0.45 + 0.55 * Math.min(1, bead.volume)));
-    } else if (inZone) {
-      const zonePull = Math.min(bead.volume, dist * 0.0016);
-      bead.volume = Math.max(0, bead.volume - zonePull);
-      brushCarry = Math.max(brushCarry, 0.72);
-      brushCarryPowderId = bead.powderId;
-      bead.r = Math.max(geom.nailW * 0.075, bead.maxR * (0.45 + 0.55 * Math.min(1, bead.volume)));
     }
 
-    if (bead.volume <= 0.05) {
-      app.acrylic.liveBead = null;
-    }
+    brushCarry = 1.0;
+    brushCarryPowderId = bead.powderId;
+  } else {
+    // Gently taper carry if dragging far outside the active zone band
+    brushCarry = Math.max(0, brushCarry - dist * 0.012);
   }
 
-  // Only feather acrylic while the bristles carry wet putty
-  if (brushCarry <= 0.04) return;
+  if (brushCarry <= 0.08) return;
 
   const powder = getPowderById(brushCarryPowderId);
-  const steps = Math.min(18, Math.max(1, Math.ceil(dist / 3.8)));
-  const strokeAng = Math.atan2(dy, dx);
-  const drainPerPx = touchingBead ? 0.0010 : (inZone ? 0.0023 : 0.0054);
-
-  for (let i = 1; i <= steps; i++) {
-    const t = i / steps;
-    const px = x0 + dx * t;
-    const py = y0 + dy * t;
-    const carry = Math.max(0.04, brushCarry);
-    const wScale = getAcrylicWidthScale(py);
-    const rx = geom.nailW * (0.115 + carry * 0.105) * wScale;
-    const ry = rx * 0.82;
-    const strength = 0.58 + carry * 0.40;
-    stampAcrylicDollop(px, py, rx, ry, strokeAng * 0.28, powder, strength);
-    brushCarry = Math.max(0, brushCarry - (dist / steps) * drainPerPx);
-    if (brushCarry <= 0.04) break;
-  }
+  const radius = getAcrylicBrushRadius(midY, app.ptr.splay) * (0.72 + 0.28 * brushCarry);
+  strokeAcrylicRibbon(x0, y0, x1, y1, radius, powder, 0.78 + 0.20 * brushCarry);
 
   const now = performance.now();
-  if (now - app.lastAnalyzeAt >= 320) {
+  if (now - app.lastAnalyzeAt >= 280) {
     app.lastAnalyzeAt = now;
     const prevZone = app.acrylic.activeZone;
     analyzeAcrylic(false);
-    // If the active zone just auto-completed & advanced, pause this stroke cleanly
+    // Pause this stroke cleanly the moment the active zone completes & advances
     if (app.acrylic.activeZone !== prevZone) {
       workingLiveBead = false;
       brushCarry = 0;
@@ -488,7 +471,7 @@ function applyAcrylicCuticleWipe(x0, y0, x1, y1, skinOnly) {
   app.acetoneSheen.push({ x: x1, y: y1, r: rx * 0.85, life: 1.0 });
 
   const now = performance.now();
-  if (now - app.lastAnalyzeAt >= 320) {
+  if (now - app.lastAnalyzeAt >= 280) {
     app.lastAnalyzeAt = now;
     analyzeAcrylic(true);
   }
@@ -544,38 +527,34 @@ function applyCuticlePush(x, y, dx, dy) {
   }
 }
 
-/* Acrylic Step 2 Beat 1 — Brush nail glue onto the lower natural free edge */
+/* Acrylic Step 2 Beat 1 — Seamless continuous liquid nail-glue brush stroke (zero overlapping circles) */
 function applyGlue(x0, y0, x1, y1) {
   const geom = app.geom;
   const glueCtx = layers.glueCtx;
   const dx = x1 - x0;
   const dy = y1 - y0;
-  const dist = Math.hypot(dx, dy);
-  const rx = geom.nailW * 0.145;
-  const ry = geom.nailW * 0.090;
-  const steps = Math.max(1, Math.ceil(dist / 4.5));
+  const isDot = Math.hypot(dx, dy) < 0.4;
+  const strokeW = Math.max(16, geom.nailW * 0.23);
 
   glueCtx.save();
   glueCtx.setTransform(app.dpr, 0, 0, app.dpr, 0, 0);
   traceNaturalPlatePath(glueCtx);
   glueCtx.clip();
-  glueCtx.fillStyle = "rgba(255, 255, 255, 0.36)";
-
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    const px = x0 + dx * t;
-    const py = y0 + dy * t;
-    glueCtx.beginPath();
-    glueCtx.ellipse(px, py, rx, ry, app.ptr.angle * 0.28, 0, Math.PI * 2);
-    glueCtx.fill();
-  }
+  glueCtx.lineCap = "round";
+  glueCtx.lineJoin = "round";
+  glueCtx.strokeStyle = "#ffffff";
+  glueCtx.lineWidth = strokeW;
+  glueCtx.beginPath();
+  glueCtx.moveTo(x0, y0);
+  glueCtx.lineTo(isDot ? x0 + 0.1 : x1, isDot ? y0 + 0.1 : y1);
+  glueCtx.stroke();
   glueCtx.restore();
 
   app.layerHas.glue = true;
   markRenderDirty();
 
   const now = performance.now();
-  if (now - app.lastAnalyzeAt >= ANALYZE_MS) {
+  if (now - app.lastAnalyzeAt >= 300) {
     app.lastAnalyzeAt = now;
     analyzeGlue();
   }
@@ -1242,7 +1221,7 @@ export function onPointerDown(e) {
   ptr.angle = (app.activeTool === "file" && (isAcrylicMode() || step === "refine"))
     ? getFileEdgeAngle(ptr.tipX, ptr.tipY)
     : 0;
-  ptr.splay = (isBrushTool(app.activeTool) || app.activeTool === "kolinsky") ? 0.20 : 0;
+  ptr.splay = (app.activeTool === "kolinsky") ? 0.45 : (isBrushTool(app.activeTool) ? 0.20 : 0);
   ptr.bend = 0;
   app.idleAlpha = 0;
 
@@ -1271,7 +1250,7 @@ export function onPointerDown(e) {
       return;
     }
 
-    // Pat or sweep through an anchored live bead (or spread putty inside the active zone)
+    // Pat or glide across the active zone bead
     if (hasLiveBead) {
       hooks.pushUndo();
       patLiveBead(ptr.tipX, ptr.tipY);
@@ -1291,11 +1270,11 @@ export function onPointerDown(e) {
     // No bead on brush and no live bead on nail — coach clearly
     if (ac.monomerLevel < MONOMER_DIP_MIN) {
       ac.monomerLevel = 0.12;
-      showToast("Tap monomer, then hold powder for a bead");
-      setTimeout(hideToast, 1650);
-    } else {
-      showToast("Hold the powder jar to pick up a bead");
+      showToast("Tap monomer, then tap powder");
       setTimeout(hideToast, 1550);
+    } else {
+      showToast("Tap the powder jar to pick up a bead");
+      setTimeout(hideToast, 1500);
     }
     resetIdle(180);
     hooks.updateUI();
@@ -1321,12 +1300,7 @@ export function onPointerMove(e) {
   if (isBusy() || getStep() === "complete") { ptr.visible = false; return; }
   if (!ptr.down || ptr.id !== e.pointerId) return;
 
-  if (potGestureActive) {
-    if (app.acrylic.holdingPowder) {
-      updateAcrylicHold(performance.now());
-    }
-    return;
-  }
+  if (potGestureActive) return;
 
   const pt = getPoint(e);
 
@@ -1342,7 +1316,7 @@ export function onPointerMove(e) {
   const targetY = pt.y + off.y;
   const isKolinsky = (app.activeTool === "kolinsky");
   const isPolish = isBrushTool(app.activeTool);
-  const lerp = isKolinsky ? 0.82 : (isPolish ? 0.58 : 1.0);
+  const lerp = isKolinsky ? 0.86 : (isPolish ? 0.58 : 1.0);
 
   const nx = (lerp < 1) ? (ptr.tipX + (targetX - ptr.tipX) * lerp) : targetX;
   const ny = (lerp < 1) ? (ptr.tipY + (targetY - ptr.tipY) * lerp) : targetY;
@@ -1370,8 +1344,9 @@ export function onPointerMove(e) {
   if (isPolish || isKolinsky) {
     const targetBend = Math.max(-5, Math.min(5, -ptr.vx * 0.42));
     ptr.bend = ptr.bend * 0.72 + targetBend * 0.28;
-    const pullBoost = Math.max(0, dy) * 0.055 + spd * 0.032;
-    const targetSplay = Math.max(0.20, Math.min(1.0, 0.20 + pullBoost));
+    const baseSplay = isKolinsky ? 0.45 : 0.20;
+    const pullBoost = Math.max(0, dy) * 0.045 + spd * 0.032;
+    const targetSplay = Math.max(baseSplay, Math.min(1.0, baseSplay + pullBoost));
     ptr.splay = ptr.splay * 0.74 + targetSplay * 0.26;
   } else {
     ptr.bend = 0;
@@ -1404,13 +1379,6 @@ export function onPointerUp(e) {
 
   if (potGestureActive) {
     potGestureActive = false;
-    if (app.acrylic.holdingPowder) {
-      updateAcrylicHold(performance.now());
-      app.acrylic.holdingPowder = false;
-      // Absorbs monomer into the picked-up bead (enough left to sculpt this zone, then requires re-dip)
-      app.acrylic.monomerLevel = 0.45;
-      hooks.updateUI();
-    }
     ptr.down = false;
     ptr.visible = false;
     ptr.id = null;
@@ -1438,7 +1406,6 @@ export function onPointerUp(e) {
   }
 
   const wasAcrylicCleaning = acrylicCleaningStroke || app.activeTool === "clean";
-  const wasWorkingBead = workingLiveBead;
   workingLiveBead = false;
   acrylicCleaningStroke = false;
   brushCarry = 0;
@@ -1464,11 +1431,6 @@ export function onPointerUp(e) {
   else if (step === "primer") analyzePrimer();
   else if (step === "acrylic") {
     analyzeAcrylic(wasAcrylicCleaning);
-    // Once the active bead finishes melting into the nail, monomer is spent -> prompt fresh dip
-    if (wasWorkingBead && !app.acrylic.liveBead && app.acrylic.beadSize <= 0.05) {
-      app.acrylic.monomerLevel = 0.12;
-      hooks.updateUI();
-    }
   }
   else if (step === "buff") analyzeBuff();
   else if (step === "oil") analyzeOil();
